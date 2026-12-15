@@ -1,0 +1,19 @@
+Panko
+Copyright 2026 UsuCap.io
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE), except for the parts listed below,
+which keep their own licences.
+
+- firmware/image/src/config/*.h: Renesas Electronics Corporation SDK configuration files, under Renesas' own licence
+  (shown at the top of each file), which allows use only with Renesas products. They are not covered by the Apache
+  License.
+- The Panko ring firmware image (app/src/main/assets/firmware/*.bin) is built with the Renesas SDK6 for the DA14535
+  and contains Renesas SDK code under Renesas' licence, in addition to Panko's own code.
+- app/src/main/res/font/outfit_*.ttf: the Outfit font, SIL Open Font License 1.1 (app/src/main/assets/licenses/outfit-OFL.txt).
+- app/src/main/res/drawable/ic_*.xml: Material Symbols icons by Google, Apache License 2.0.
+
+"Panko", the Panko logo and "UsuCap.io" are names and marks of UsuCap.io. The Apache License does not grant
+permission to use them (section 6); a fork should use its own name and icon.
+
+Anko and Kmart are trademarks of their owners. Panko is not made, endorsed or supported by Anko, Kmart Australia,
+Wesfarmers, the ring's maker or the JRing app.
