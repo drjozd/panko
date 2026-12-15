@@ -45,6 +45,8 @@ data class LiveRing(
     /** The ring chip's last temperature reading (°C, firmware V120+) and when it came (UTC seconds). */
     val chipTemp: Double? = null,
     val chipTempAtUtc: Long = 0,
+    /** When the ring last ended a reading because it saw no finger (firmware 1.215+, UTC seconds; 0 = not since connecting). */
+    val notWornAtUtc: Long = 0,
 ) {
     val connected: Boolean get() = link == RingTransport.State.READY
     /** On the charger: charging, or charged and still in the case. Nobody is wearing it. */

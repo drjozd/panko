@@ -179,6 +179,22 @@ object Commands {
     /** BA 03 (Panko firmware 1.214): the ring's motion recorder off, on (a BB burst after every move it decides), or one burst now. */
     fun motionRecorder(mode: Int): ByteArray = pkt(0xba, 3, mode.coerceIn(0, 2))
 
+    /** BC (Panko firmware 1.215+): the light-based wear check's state and the last reading's probe. */
+    fun lightWearState(): ByteArray = pkt(0xbc)
+
+    /** BC 02 (Panko firmware 1.215+): the wear check's thresholds. */
+    fun lightWearLimits(): ByteArray = pkt(0xbc, 2)
+
+    /**
+     * BC 01 (Panko firmware 1.215+): turn the light-based wear check on or off and set its thresholds (0 = the
+     * ring's built-in default). Back to on with the defaults when the ring restarts.
+     */
+    fun lightWearConfig(enabled: Boolean, greenMin: Long = 0, darkMax: Long = 0, irMin: Long = 0): ByteArray {
+        val b = pkt(0xbc, 1, if (enabled) 1 else 0)
+        Bytes.putU32(b, 3, greenMin); Bytes.putU32(b, 7, darkMax); Bytes.putU32(b, 11, irMin)
+        return b
+    }
+
     /** B5 (Panko firmware 1.209+): ask what the rest windows are doing and which rest blocks the ring holds. */
     fun restState(): ByteArray = pkt(0xb5)
 

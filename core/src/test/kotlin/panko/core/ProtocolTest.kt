@@ -192,6 +192,36 @@ class ProtocolTest {
         assertTrue(Decoder.decode(byteArrayOf(0xb6.toByte(), 1), c) is RingEvent.Unknown)
     }
 
+    @Test fun lightWearPackets() {
+        val c = RingClock(java.time.ZoneOffset.UTC)
+        // stock and older Panko firmware: a plain 27 / 28, worn as far as anyone knows
+        assertEquals(RingEvent.HeartRateDone(0), Decoder.decode(pkt("27"), c))
+        assertFalse((Decoder.decode(pkt("27"), c) as RingEvent.HeartRateDone).notWorn)
+        assertEquals(RingEvent.HeartRateDone(0), Decoder.decode(byteArrayOf(0x27), c))
+        // 1.215: 27 01 too little light back, 27 02 room light, 28 03 blood oxygen found no finger
+        assertTrue((Decoder.decode(pkt("2701"), c) as RingEvent.HeartRateDone).notWorn)
+        assertTrue((Decoder.decode(pkt("2702"), c) as RingEvent.HeartRateDone).notWorn)
+        assertTrue((Decoder.decode(pkt("2803"), c) as RingEvent.Spo2Done).notWorn)
+        assertFalse((Decoder.decode(pkt("2809"), c) as RingEvent.Spo2Done).notWorn)
+        assertTrue((Decoder.decode(pkt("2704"), c) as RingEvent.HeartRateDone).notWorn)
+        // bc 00: on, off the finger, last 04, current 04, 3 ended, probe ir 1200 / green 0 / dark 260100
+        val b = ByteArray(20); b[0] = 0xbc.toByte(); b[2] = 1; b[3] = 1; b[4] = 4; b[5] = 4; b[6] = 3
+        Bytes.putU32(b, 8, 1200); Bytes.putU32(b, 16, 260100)
+        assertEquals(RingEvent.LightWear(true, true, 4, 4, 3, 1200, 0, 260100), Decoder.decode(b, c))
+        // bc 01: the thresholds
+        val l = ByteArray(20); l[0] = 0xbc.toByte(); l[1] = 1; l[2] = 1
+        Bytes.putU32(l, 3, 25000); Bytes.putU32(l, 7, 268000); Bytes.putU32(l, 11, 22000)
+        assertEquals(RingEvent.LightWearLimits(true, 25000, 268000, 22000), Decoder.decode(l, c))
+        assertTrue(Decoder.decode(pkt("bc").copyOf(10), c) is RingEvent.Unknown)
+        // bc 03 / 04: a live reading on hold (no infrared back), then resumed
+        assertEquals(RingEvent.ReadingOnHold(4), Decoder.decode(pkt("bc0304"), c))
+        assertEquals(RingEvent.ReadingResumed, Decoder.decode(pkt("bc04"), c))
+        assertEquals("bc", hex(Commands.lightWearState()).substring(0, 2))
+        assertEquals("bc02", hex(Commands.lightWearLimits()).substring(0, 4))
+        assertEquals("bc0101" + "50460000" + "e0160400" + "10270000", hex(Commands.lightWearConfig(true, 18000, 268000, 10000)).substring(0, 30))
+        assertEquals("bc0100" + "00000000" + "00000000" + "00000000", hex(Commands.lightWearConfig(false)).substring(0, 30))
+    }
+
     @Test fun ringSpellsPackets() {
         val c = RingClock(java.time.ZoneOffset.UTC)
         // 06 03: a flick −x, 2.2 g, palm up, 40 ms, move 7; a plain 06 stays a ring action

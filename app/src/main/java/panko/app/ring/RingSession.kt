@@ -159,6 +159,9 @@ class RingSession(
         /** A reading that ends sooner than this during a pulse recording ends the recording. */
         const val MIN_PULSE_SEGMENT_MS = 5_000L
         const val ORDINARY_SPOT_MS = 23_000L
+        /** A live reading on hold for a finger (firmware 1.215+): re-posted this often, given up after this long. */
+        const val HOLD_REPOST_MS = 10_000L
+        const val HOLD_MAX_MS = 60_000L
         /** How often a pulse recording re-posts the heart-rate request, well inside the firmware's 22 s. */
         const val PULSE_KEEP_MS = 15_000L
         const val LOW_BATTERY = 15
@@ -628,17 +631,30 @@ class RingSession(
             }
             is RingEvent.LiveHeartRate -> if (spotRunning(SessionScheduler.Spot.HEART_RATE) && ev.bpm in 30..220) {
                 spotBest = ev.bpm
-                publish { it.copy(spot = it.spot?.copy(value = ev.bpm, message = if (pulseRecording) pulseLeftMessage() else "Measuring…")) }
+                publish { it.copy(notWornAtUtc = 0, spot = it.spot?.copy(value = ev.bpm, message = if (pulseRecording) pulseLeftMessage() else "Measuring…")) }
             }
             is RingEvent.PulseFrames -> onPulse(ev)
-            is RingEvent.HeartRateDone -> if (spotRunning(SessionScheduler.Spot.HEART_RATE) && !continuePulse()) finishSpot()
+            is RingEvent.HeartRateDone -> {
+                if (ev.notWorn) onNotWorn(ev.offReason)
+                if (spotRunning(SessionScheduler.Spot.HEART_RATE) && (ev.notWorn || !continuePulse())) finishSpot(notWorn = ev.notWorn)
+            }
             is RingEvent.SpotResult -> if (spotRunning(SessionScheduler.Spot.SPO2)) {
                 if (ev.spo2 in 70..100) { spotBest = ev.spo2; publish { it.copy(spot = it.spot?.copy(value = ev.spo2)) } }
                 if (ev.heartRate in 30..220) store.putReading(ReadingKind.HEART_RATE_SPOT, nowUtc(), ev.heartRate, note = "with SpO2")
                 if (ev.fatigue > 0) store.putReading(ReadingKind.FATIGUE, nowUtc(), ev.fatigue)
                 if (ev.stress > 0) store.putReading(ReadingKind.STRESS, nowUtc(), ev.stress)
             }
-            is RingEvent.Spo2Done -> if (spotRunning(SessionScheduler.Spot.SPO2)) finishSpot()
+            is RingEvent.Spo2Done -> {
+                if (ev.notWorn) onNotWorn(ev.offReason)
+                if (spotRunning(SessionScheduler.Spot.SPO2)) finishSpot(notWorn = ev.notWorn)
+            }
+            is RingEvent.ReadingOnHold -> onReadingOnHold(ev.reason)
+            is RingEvent.ReadingResumed -> onReadingResumed()
+            is RingEvent.LightWear -> store.log("Ring wear check: ${if (ev.enabled) "on" else "OFF"}, " +
+                "${if (ev.offFinger) "counts as off the finger" else "counts as worn"}, ${ev.readingsEnded} readings ended since it started" +
+                "${if (ev.holdReason != 0) ", a reading on hold (${offReasonText(ev.holdReason)})" else ""}; last probe: infrared back ${ev.irReflect}, green back ${ev.greenReflect}, dark ${ev.dark}")
+            is RingEvent.LightWearLimits -> store.log("Ring wear check limits: ${if (ev.enabled) "on" else "OFF"}, green ≥ ${ev.greenMin}, " +
+                "infrared ≥ ${ev.irMin}, dark ≤ ${ev.darkMax}")
             is RingEvent.RestBlock -> onRestBlock(ev, t)
             is RingEvent.RestState -> logRestState(ev)
             is RingEvent.Bind -> {
@@ -762,14 +778,69 @@ class RingSession(
         host.wantFastTick()
     }
 
-    private fun finishSpot() {
+    /**
+     * Firmware 1.215+: the ring put a live reading on hold, light off, because no finger was there. It looks for the
+     * finger once a second while the reading is still wanted, so it is re-posted every [HOLD_REPOST_MS] for up to
+     * [HOLD_MAX_MS]; a finger again and the ring carries on ([onReadingResumed]).
+     */
+    private fun onReadingOnHold(reason: Int) {
+        if (!spotRunning(SessionScheduler.Spot.HEART_RATE)) return
+        store.log("Ring: no finger (${offReasonText(reason)}); the reading is on hold with the light off")
+        holdSinceMs = now(); holdRepostMs = now()
+        spotBest = null
+        publish { it.copy(notWornAtUtc = nowUtc(), spot = it.spot?.copy(value = null,
+            message = "Not on your finger. Put the ring back on and the reading carries on.")) }
+    }
+
+    private fun onReadingResumed() {
+        if (holdSinceMs == 0L) return
+        store.log("Ring: finger back after %.1f s; the reading carries on".format(java.util.Locale.ROOT, (now() - holdSinceMs) / 1000.0))
+        holdSinceMs = 0L
+        spotBest = null; spotStartMs = now(); scheduler.keepSpot(now())
+        publish { it.copy(notWornAtUtc = 0, spot = it.spot?.copy(value = null, message = "Measuring… keep still")) }
+    }
+
+    /** Keeps a reading on hold wanted, and gives up after [HOLD_MAX_MS]. Runs on every tick. */
+    private fun holdTick(t: Long) {
+        if (holdSinceMs == 0L) return
+        if (!spotRunning(SessionScheduler.Spot.HEART_RATE)) { holdSinceMs = 0L; return }
+        if (t - holdSinceMs >= HOLD_MAX_MS) { holdSinceMs = 0L; finishSpot(notWorn = true); return }
+        if (t - holdRepostMs >= HOLD_REPOST_MS) { holdRepostMs = t; tx(Commands.heartRateStart()) }
+        scheduler.keepSpot(t)
+    }
+
+    private var holdSinceMs = 0L
+    private var holdRepostMs = 0L
+
+    /** The ring ended a reading because no finger was there (firmware 1.215+): its light is already off. */
+    private fun onNotWorn(reason: Int) {
+        store.log("Ring: not on a finger (${offReasonText(reason)}); it ended the reading and switched its light off")
+        publish { it.copy(notWornAtUtc = nowUtc()) }
+        if (live.value.connected) tx(Commands.lightWearState())   // its own account, for the event log
+    }
+
+    private fun offReasonText(reason: Int) = when (reason) {
+        0 -> "none"
+        1 -> "too little green light came back"
+        2 -> "room light reached the sensor"
+        3 -> "blood oxygen found no finger"
+        4 -> "too little infrared came back"
+        else -> "reason $reason"
+    }
+
+    private fun finishSpot(notWorn: Boolean = false) {
         val kind = scheduler.spot ?: return
-        val v = spotBest
+        holdSinceMs = 0L
+        val v = spotBest.takeIf { !notWorn }
         endLine()
         endPulseRecording("finished")
         if (kind == SessionScheduler.Spot.HEART_RATE) { tx(Commands.heartRateStop()); if (v != null) store.putReading(ReadingKind.HEART_RATE_SPOT, nowUtc(), v) }
         else { tx(Commands.spo2Stop()); if (v != null) store.putReading(ReadingKind.SPO2, nowUtc(), v) }
-        publish { it.copy(spot = LiveRing.Spot(kind, false, v, if (v == null) "No reading. Wear the ring snugly and keep still." else "Done")) }
+        publish { it.copy(spot = LiveRing.Spot(kind, false, v, when {
+            notWorn -> "Not on your finger. Put the ring on and try again."
+            v == null -> "No reading. Wear the ring snugly and keep still."
+            else -> "Done"
+        })) }
         // a live measurement can pause the automatic schedule; re-arm it
         prefs.lastSentHrInterval = -1; checkHrSchedule()
         // a sync you asked for runs as asked; a periodic one is planned afresh (it may be after midnight now)
@@ -959,6 +1030,7 @@ class RingSession(
             if (scheduler.syncing && !pager.running) onSyncFinished()
             if (restFetching() && t - restFetchAtMs >= REST_FETCH_QUIET_MS) endRestFetch() // no answer: the next pass picks it up
             if (clockChangePending && !scheduler.syncing && !settling && link.state == RingTransport.State.READY) applyClockChange()
+            holdTick(t)
             if (pulseRecording) {
                 // the recording's own clock ends it; nothing else is guaranteed to
                 if (t >= pulseUntilMs) finishSpot()

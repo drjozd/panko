@@ -76,8 +76,31 @@ sealed class RingEvent {
     /** 0x24: spot measurement result. Values of 0 = not measured. */
     data class SpotResult(val heartRate: Int, val systolic: Int, val diastolic: Int, val spo2: Int,
                           val fatigue: Int, val stress: Int) : RingEvent()
-    object HeartRateDone : RingEvent()
-    object Spo2Done : RingEvent()
+    /**
+     * 0x27 / 0x28: the reading ended. Byte 1 (Panko firmware 1.215+, 0 before and on stock) says why it ended early:
+     * 1 = too little green came back, 2 = room light reached the sensor, 3 = blood oxygen found no finger, 4 = too
+     * little infrared came back. Any of these means the ring isn't on a finger, and it switched its light off.
+     */
+    data class HeartRateDone(val offReason: Int = 0) : RingEvent() { val notWorn: Boolean get() = offReason in 1..4 }
+    data class Spo2Done(val offReason: Int = 0) : RingEvent() { val notWorn: Boolean get() = offReason in 1..4 }
+    /**
+     * BC 00 (Panko firmware 1.215+): the light-based wear check. [enabled] it runs; [offFinger] the ring counts as off
+     * until it moves (cold chip or no finger seen); [holdReason] a live reading is on hold waiting for the finger,
+     * and why (0 = not on hold), [currentReason] why the sensor last stopped itself (as [HeartRateDone.offReason]);
+     * [readingsEnded] since the ring
+     * started. The last heart-rate reading's probe: [irReflect] least infrared back, [greenReflect] least green back
+     * (0 if it never got that far), [dark] most light with the LEDs off.
+     */
+    data class LightWear(val enabled: Boolean, val offFinger: Boolean, val holdReason: Int, val currentReason: Int,
+                         val readingsEnded: Int, val irReflect: Long, val greenReflect: Long, val dark: Long) : RingEvent()
+    /**
+     * BC 03 / BC 04 (Panko firmware 1.215+, unasked): a live reading is on hold because no finger is there (its light
+     * is off; [reason] as [HeartRateDone.offReason]), or the finger is back and it carries on afresh.
+     */
+    data class ReadingOnHold(val reason: Int) : RingEvent()
+    object ReadingResumed : RingEvent()
+    /** BC 01 (Panko firmware 1.215+): the wear check's thresholds in use. */
+    data class LightWearLimits(val enabled: Boolean, val greenMin: Long, val darkMax: Long, val irMin: Long) : RingEvent()
     data class Bind(val action: Int, val state: Int) : RingEvent()
     /** 0x50 00: factory-mode sensor frame. Accelerometer in g (≈1024 LSB/g). [charging] is bit 1 of the status byte
      *  (byte 2, set from the charge-status pin P0_7). [ppg] is bytes 3–4: the stock firmware's optical test channel,
@@ -163,7 +186,8 @@ object Decoder {
                 0x11 -> RingEvent.SleepBlock(clock.toUtc(Bytes.u32(p, 1)), IntArray(15) { Bytes.u8(p, 5 + it) })
                 0x14 -> {
                     val ts = Bytes.u32(p, 1)
-                    RingEvent.LiveHeartRate(if (ts == 0L) 0 else clock.toUtc(ts), if (ts == 0L) 0 else Bytes.u8(p, 5))
+                    // time 0: the ring's clock isn't set (Panko firmware 1.215 still sends the bpm then; stock sends 0)
+                    RingEvent.LiveHeartRate(if (ts == 0L) 0 else clock.toUtc(ts), Bytes.u8(p, 5))
                 }
                 0x16 -> when (Bytes.u8(p, 1)) {
                     0xa0 -> RingEvent.HeartRateMinutes(clock.toUtc(Bytes.u32(p, 2)),
@@ -175,8 +199,8 @@ object Decoder {
                 0x20 -> RingEvent.Features(p.copyOfRange(1, minOf(p.size, 13)))
                 0x24 -> RingEvent.SpotResult(Bytes.u8(p, 1), Bytes.u8(p, 2), Bytes.u8(p, 3), Bytes.u8(p, 4),
                     Bytes.u8(p, 5), Bytes.u8(p, 6))
-                0x27 -> RingEvent.HeartRateDone
-                0x28 -> RingEvent.Spo2Done
+                0x27 -> RingEvent.HeartRateDone(if (p.size >= 2) Bytes.u8(p, 1) else 0)
+                0x28 -> RingEvent.Spo2Done(if (p.size >= 2) Bytes.u8(p, 1) else 0)
                 0x4b -> RingEvent.Bind(Bytes.u8(p, 1), Bytes.u8(p, 2))
                 // accelerometer in bytes 11–16, battery and steps in 18–19: a shorter frame is not a sensor sample
                 0x50 -> if (p.size >= 20 && Bytes.u8(p, 1) == 0) RingEvent.Sensor(
@@ -188,6 +212,15 @@ object Decoder {
                 0xa1 -> if (p.size >= 20 && Bytes.u8(p, 1) in 1..6) RingEvent.PulseFrames(Bytes.u8(p, 1),
                     (0 until minOf(2, Bytes.u8(p, 1))).map { f -> Bytes.u32(p, 4 + f * 8).toInt() to Bytes.u32(p, 8 + f * 8).toInt() })
                     else RingEvent.Unknown(cmd)
+                0xbc -> when {
+                    p.size < 3 -> RingEvent.Unknown(cmd)
+                    Bytes.u8(p, 1) == 3 -> RingEvent.ReadingOnHold(Bytes.u8(p, 2))
+                    Bytes.u8(p, 1) == 4 -> RingEvent.ReadingResumed
+                    p.size < 20 -> RingEvent.Unknown(cmd)
+                    Bytes.u8(p, 1) == 1 -> RingEvent.LightWearLimits(Bytes.u8(p, 2) != 0, Bytes.u32(p, 3), Bytes.u32(p, 7), Bytes.u32(p, 11))
+                    else -> RingEvent.LightWear(Bytes.u8(p, 2) != 0, Bytes.u8(p, 3) != 0, Bytes.u8(p, 4), Bytes.u8(p, 5),
+                        Bytes.u16(p, 6), Bytes.u32(p, 8), Bytes.u32(p, 12), Bytes.u32(p, 16))
+                }
                 0xb5 -> if (p.size >= 20) RingEvent.RestState(Bytes.u8(p, 1), Bytes.u8(p, 2), Bytes.u8(p, 5) != 0,
                     Bytes.u32(p, 6), Bytes.u32(p, 10), Bytes.u32(p, 14) * 60L, Bytes.u8(p, 18)) else RingEvent.Unknown(cmd)
                 0xb6 -> if (p.size >= 20) {

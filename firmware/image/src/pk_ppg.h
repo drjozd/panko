@@ -48,6 +48,47 @@ void pk_ppg_ox_offsets(uint8_t *red, uint8_t *ir);
  * returns up to `max` frames (channel 0, channel 1) once measuring. */
 uint8_t pk_ppg_read(int32_t *ch0, int32_t *ch1, uint8_t max);
 
+/*
+ * Light-based wear check (1.215), the way cheap bands do it. First an infrared probe (blood oxygen's mode, the
+ * infrared LED alone at 16, about 0.5 s; invisible): too little infrared back = no finger (PK_OFF_IR). Then the
+ * heart-rate start as stock, whose calibration probe (LED 64, on-time 5, offsets 0)
+ * measures two things before any long LED pulse:
+ *   reflect = green - dark: how much of the LED's own light comes back. A finger sends back a lot (25 Nov: about
+ *             44000, response 680 x 64); air almost nothing.
+ *   dark:     the LED-off phase. About 260000-263000 under a finger; room light reaching the sensor lifts it.
+ * The probe is read four times (about 0.4 s) and judged on the least light back and the most dark light: a
+ * flickering room light can throw one result far off (desk run, 15 Dec: 28k once).
+ * reflect below reflect_min, or dark above dark_max, means no finger: the sensor is stopped (the green light goes
+ * out) and pk_ppg_off_reason() says why. While measuring it keeps checking: every pass (100 ms) the dark result
+ * is compared with dark_max (three in a row above it: room light, no finger), and the level watch (three results
+ * outside 100000..400000, which taking the ring off sets off) runs the whole wear probe again, infrared first,
+ * instead of only searching the offset. So a ring pulled off mid-reading goes dark within about a second.
+ * Blood oxygen keeps stock's own finger test (reason 3).
+ * Thresholds: 0 = the built-in default. enabled 0 turns the light check off (stock's behaviour).
+ * Defaults from the test ring, 15 Dec 2026 (1.214, b7 probe, 3 runs each):
+ *   on a finger, still: reflect 29559-30623, dark 259874-259916
+ *   on the desk sensor-up: 5777; in a closed drawer: about 13700; clothing on the sensor: below 0
+ *   under a phone torch: reflect about 5300, dark 270206-270795 (about 10500 above a finger)
+ * 1.215 on the same ring (four-result probe): finger 46000-50000, a closed box 17387. reflect_min 25000;
+ * dark_max 268000 is 8000 above the finger.
+ */
+#define PK_OFF_NONE 0
+#define PK_OFF_DIM 1        /* too little of the LED's light came back */
+#define PK_OFF_AMBIENT 2    /* room light reached the sensor */
+#define PK_OFF_OX 3         /* blood oxygen: stock's infrared test */
+#define PK_OFF_IR 4         /* too little infrared came back (the wear probe before a heart-rate reading) */
+#define PK_WEAR_REFLECT_MIN 25000u
+#define PK_WEAR_DARK_MAX 268000u
+#define PK_WEAR_IR_MIN 22000u     /* 15 Dec, 1.215: finger 43000-48000, closed box 12088, torch 1444, desk 1228 */
+void pk_ppg_wear_config(bool enabled, uint32_t reflect_min, uint32_t dark_max, uint32_t ir_min);
+void pk_ppg_wear_get(bool *enabled, uint32_t *reflect_min, uint32_t *dark_max, uint32_t *ir_min);
+/* Thresholds are kept in steps of 8 (rounded up). The last heart-rate reading's wear probe: least infrared back, least green back (0 if it never got that far), most
+ * dark light seen. */
+typedef struct { uint32_t ir_reflect; uint32_t green_reflect; uint32_t dark; } pk_ppg_wear_probe_t;
+const pk_ppg_wear_probe_t *pk_ppg_wear_probe(void);
+/* Why the sensor stopped itself in the reading that just ended (PK_OFF_*); cleared by each start. */
+uint8_t pk_ppg_off_reason(void);
+
 typedef struct {
     uint16_t words;          /* FIFO words read since the last start */
     uint8_t tags;            /* channel numbers seen (bit per channel) */
