@@ -14,7 +14,10 @@
  * 1.214: ring spells (docs/flick-1.214.md): armed by the phone (ba 01), the accelerometer runs at 100 a second and
  * core/pk_flick finds flicks, snaps and shakes (06 03); steps, sleep motion, knocks and the stream still see 50 a
  * second. a0 32 flashes the green light. Dormant unless armed.
- * Not yet: SpO2 (23 is answered 28).
+ * 1.216: a live reading with no finger waits for it (bc 03 / bc 04), cutoffs from the 1.215 tests.
+ * 1.215: light-based wear check (pk_ppg.h): an infrared probe and each reading's calibration probe see whether a finger sends the LEDs'
+ * light back and whether room light reaches the sensor. No finger: the green light goes out within a second, the
+ * reading ends with 27 01/02/04 (28 03 for blood oxygen), and the ring counts as off until it moves. bc reads/tunes it.
  */
 #include "rwip_config.h"
 #include <string.h>
@@ -48,7 +51,7 @@
 #include "pk_suota.h"
 #endif
 
-#define FW_VERSION 214             /* reported in 0c (stock reports 114, our patches 116-125) */
+#define FW_VERSION 216             /* reported in 0c (stock reports 114, our patches 116-125) */
 #define FW_BUILD 14                 /* reported in b0 */
 #define PROTO 1
 #define TICK_FAST 10               /* app timer, 10 ms units: 100 ms while streaming, measuring or sending history */
@@ -72,6 +75,7 @@
 #define HR_AUTO_MAX_MS 40000u
 #define HR_AUTO_MIN_MS 20000u
 #define HR_REPORT_MS 1500u
+#define HOLD_LOOK_TICKS 10         /* 1.215: a live reading on hold looks for the finger every 10 ticks (1 s) */
 /*
  * Rest windows. While the hand lies still the ring measures by itself: every ten minutes a two-minute heart-rate
  * window (variability, breathing rate, irregular beats), and once the hand has been still for twenty minutes a short
@@ -163,6 +167,7 @@ static uint8_t off_finger __SECTION_ZERO("retention_mem_area0");   /* the last c
 static uint16_t wear_cal __SECTION_ZERO("retention_mem_area0");    /* the last check's chip reading (a0 11 format) */
 static uint16_t wear_raw __SECTION_ZERO("retention_mem_area0");
 static uint16_t wear_offs __SECTION_ZERO("retention_mem_area0");   /* checks that found it off, since start-up */
+static uint16_t light_offs __SECTION_ZERO("retention_mem_area0");  /* 1.215: readings the light check ended, since start-up */
 /* rest windows */
 static pk_log_t blocks_ __SECTION_ZERO("retention_mem_area0");
 static uint8_t blocks_ok __SECTION_ZERO("retention_mem_area0");
@@ -216,8 +221,14 @@ static uint32_t ox_until_ms __SECTION_ZERO("retention_mem_area0");
 static uint8_t ox_out __SECTION_ZERO("retention_mem_area0");       /* still to send: bit 0 the last 24, bit 1 the 28 */
 static uint8_t ox_out_v __SECTION_ZERO("retention_mem_area0");     /* that 24's value and heart rate */
 static uint8_t ox_out_bpm __SECTION_ZERO("retention_mem_area0");
+static uint8_t ox_out_why __SECTION_ZERO("retention_mem_area0");   /* 1.215: byte 1 of that 28: PK_OFF_OX when no finger */
 static uint8_t auto_hr_on __SECTION_ZERO("retention_mem_area0");
 static uint8_t auto_hr_every __SECTION_ZERO("retention_mem_area0"); /* minutes */
+/* 1.215: a live reading on hold, its sensor off for want of a finger: bits 4-7 the reason (PK_OFF_*; 0 = not on
+ * hold), bits 0-3 ticks since the last look for a finger. One byte, beside
+ * the other bytes (retained RAM is nearly full). */
+static uint8_t hr_hold_b __SECTION_ZERO("retention_mem_area0");
+#define hr_hold ((uint8_t)(hr_hold_b >> 4))
 static uint32_t auto_hr_last __SECTION_ZERO("retention_mem_area0"); /* UTC minute of the last automatic reading */
 static int32_t pulse_buf[2] __SECTION_ZERO("retention_mem_area0");  /* one frame waiting for its A1 partner */
 static uint8_t pulse_have __SECTION_ZERO("retention_mem_area0");
@@ -422,6 +433,17 @@ static bool wear_check(void)
     return off_finger;
 }
 
+/* 1.215: the optical sensor found no finger and stopped itself. Off until the ring moves, as a cold chip; this
+ * minute counts as tried without a pulse, so the wear rule (core/pk_hist.c) turns its block "off". */
+static void light_off_seen(uint8_t why)
+{
+    if (light_offs < 0xFFFF) light_offs++;
+    if (charging) return;
+    off_finger = 1;
+    minute_hr = 0;
+    minute_hr_ticks = 255;
+}
+
 /* ---- minute log ---- */
 
 static void minute_roll(void)
@@ -533,10 +555,20 @@ static void hr_end(void)
         if (bpm) { minute_hr = bpm; minute_moving = grade == PK_HRQ_MOVING; }
         else if (pk_hrq_moved(&hrq)) minute_hr_ticks = 0;   /* no pulse found on a moving hand says nothing about wear */
     }
-    if (hr_mode == HR_LIVE) { uint8_t p[PKT] = {0x27}; send(p); }
+    uint8_t why = hr_hold ? hr_hold : pk_ppg_off_reason();   /* 1.215: no finger (PK_OFF_*), or 0 */
+    if (hr_mode == HR_LIVE) { uint8_t p[PKT] = {0x27, why}; send(p); }   /* 1.215: 27 01/02/04 = not worn */
     pk_ppg_stop();
     hr_mode = HR_NONE;
+    hr_hold_b = 0;
     pulse_have = 0;
+    if (why) light_off_seen(why);
+}
+
+/* 1.215: bc 03 <reason> = a live reading is on hold (no finger, light off); bc 04 = a finger again, it carries on */
+static void send_hold(uint8_t kind, uint8_t why)
+{
+    uint8_t p[PKT] = {0xbc, kind, why};
+    send(p);
 }
 
 static void send_pulse(int32_t a0, int32_t a1)
@@ -613,6 +645,28 @@ static void hr_tick(void)
     if (hr_mode == HR_NONE) return;
     int32_t c0[12], c1[12];
     uint8_t n = pk_ppg_read(c0, c1, 12);
+    if (!pk_ppg_running()) {                            /* the sensor stopped itself: no finger (1.215), or it fell silent */
+        uint8_t why = pk_ppg_off_reason();
+        if (hr_hold && !why) why = hr_hold;             /* a look for the finger that found none */
+        /* a reading someone asked for waits, light off, for the finger to come back while it is still wanted (the
+         * app re-posts 14): the infrared probe, invisible, once a second */
+        if (why && hr_mode == HR_LIVE && (int32_t)(uptime_ms - hr_until_ms) < 0 && !pk_charging() && !light_on) {
+            if (!hr_hold) { hr_hold_b = (uint8_t)(why << 4); send_hold(3, why); }
+            hr_hold_b++;                                /* ticks in the low bits (HOLD_LOOK_TICKS < 16) */
+            if ((hr_hold_b & 15u) >= HOLD_LOOK_TICKS) { hr_hold_b &= 0xF0u; if (!pk_ppg_start()) hr_end(); }
+            return;
+        }
+        if (hr_mode == HR_REST) rest_window_end(false); else hr_end();
+        return;
+    }
+    if (hr_hold && n) {                                 /* the finger is back: the reading starts afresh */
+        hr_hold_b = 0;
+        send_hold(4, 0);
+        pk_hr_reset(&meas.hr);
+        pk_hrq_reset(&hrq);
+        hrq_ms = uptime_ms; hr_start_ms = uptime_ms; hr_report_ms = uptime_ms;
+        hr_frames = 0; pulse_have = 0;
+    }
     if (n && !hr_frames) hr_first_ms = uptime_ms;
     hr_frames += n;
     uint32_t ran_ms = uptime_ms - hr_first_ms;
@@ -638,10 +692,11 @@ static void hr_tick(void)
         if (bpm) rest_good++;
         if (still_min == 0) { rest_window_end(true); return; }      /* the hand moved */
     }
-    if (hr_mode == HR_LIVE && uptime_ms - hr_report_ms >= HR_REPORT_MS) {
+    if (hr_mode == HR_LIVE && !hr_hold && uptime_ms - hr_report_ms >= HR_REPORT_MS) {
         hr_report_ms = uptime_ms;
         uint8_t p[PKT] = {0x14};
-        if (bpm && clock_set()) { put32(p + 1, local_now()); p[5] = bpm; }
+        if (bpm && clock_set()) put32(p + 1, local_now());
+        p[5] = bpm;                                     /* 1.215: also before the clock is set (time 0) */
         send(p);
     }
     uint32_t ran = uptime_ms - hr_start_ms;
@@ -675,7 +730,7 @@ static void ox_flush(void)
         ox_out &= (uint8_t)~1u;
     }
     if (ox_out & 2) {
-        uint8_t p[PKT] = {0x28};
+        uint8_t p[PKT] = {0x28, ox_out_why};         /* 1.215: 28 03 = no finger */
         if (send(p)) ox_out = 0;
     }
 }
@@ -683,6 +738,7 @@ static void ox_flush(void)
 __attribute__((noinline)) static void ox_end(void)
 {
     if (!ox_on) return;
+    if (pk_ppg_off_reason()) light_off_seen(pk_ppg_off_reason());
     if (rest_ox) {
         /* a window's check: its figure into the window's record, nothing sent */
         if (meas.ox.nval >= PK_SPO2_MIN_WINDOWS) {
@@ -695,6 +751,7 @@ __attribute__((noinline)) static void ox_end(void)
         rest_block_write();
         return;
     }
+    ox_out_why = pk_ppg_off_reason();
     ox_out_v = pk_spo2_value(&meas.ox);
     ox_out_bpm = pk_spo2_bpm(&meas.ox);
     ox_out = (uint8_t)((ox_out_v ? 1 : 0) | 2);
@@ -1276,6 +1333,24 @@ static void handle(const uint8_t *c, uint16_t len)
         put16(p + 3, wear_cal); put16(p + 5, wear_raw); put16(p + 7, wear_offs);
         put32(p + 9, ps->probe_green); put32(p + 13, ps->probe_dark);   /* the last reading's optical probe */
         p[17] = ps->led; p[18] = ps->idac; p[19] = charging;
+        send(p);
+        break;
+    }
+    case 0xbc: {                                /* light wear check (1.215), docs/protocol.md */
+        bool on;
+        uint32_t rmin, dmax, irmin;
+        if (len >= 15 && c[1] == 1)
+            pk_ppg_wear_config(c[2] != 0, get32(c + 3), get32(c + 7), get32(c + 11));   /* 0 = the built-in default */
+        pk_ppg_wear_get(&on, &rmin, &dmax, &irmin);
+        if (len >= 2 && (c[1] == 1 || c[1] == 2)) {             /* the thresholds */
+            p[1] = 1; p[2] = on;
+            put32(p + 3, rmin); put32(p + 7, dmax); put32(p + 11, irmin);
+        } else {                                                /* the state and the last reading's probe */
+            const pk_ppg_wear_probe_t *w = pk_ppg_wear_probe();
+            p[1] = 0; p[2] = on; p[3] = off_finger; p[4] = hr_hold; p[5] = pk_ppg_off_reason();
+            put16(p + 6, light_offs);
+            put32(p + 8, w->ir_reflect); put32(p + 12, w->green_reflect); put32(p + 16, w->dark);
+        }
         send(p);
         break;
     }

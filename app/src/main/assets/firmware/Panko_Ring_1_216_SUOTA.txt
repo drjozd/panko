@@ -1,0 +1,3 @@
+The ring knows when it isn't on a finger: an infrared and a green check before each reading, and all through it. Take it off and the light goes out within a second.
+A reading you started waits for the finger and carries on when the ring is back on.
+Keeps 1.214's ring spells.

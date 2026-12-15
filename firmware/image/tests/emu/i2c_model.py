@@ -90,11 +90,13 @@ class Optical(Device):
         """The four phase results the chip keeps in registers 0x02-0x0d (24 bits each, unsigned): a simple finger.
         Phase n = ambient + K x LED current x on-time (0x1c + n) - S x offset DAC (0x2c + n). The LEDs: phase 1 is
         the red one (current in 0x27), phase 2 the green one (0x28), phase 3 the infrared one (0x29); phase 0 has
-        none. OPT_K is the finger's response to green, OPT_KR to red, OPT_KI to infrared."""
+        none. OPT_K is the finger's response to green, OPT_KR to red, OPT_KI to infrared. OPT_KI 560: the infrared
+        wear probe (LED 16, on-time 5) then reads 44800 above ambient, as a real finger did on 15 Dec (43-48k); at
+        the old 150 (12000) firmware 1.215+ takes the model finger for no finger."""
         import os
         e = lambda k, d: int(os.environ.get(k, d))
         s = e("OPT_S", "20000"); amb = e("OPT_AMB", "100000")
-        k = (0, e("OPT_KR", "600"), e("OPT_K", "500"), e("OPT_KI", "150"))
+        k = (0, e("OPT_KR", "600"), e("OPT_K", "500"), e("OPT_KI", "560"))
         led = (0, self.regs[0x27], self.regs[0x28], self.regs[0x29])
         clamp = lambda v: max(0, min(0xFFFFFF, v))
         return [clamp(amb + k[n] * led[n] * self.regs[0x1C + n] - s * self.regs[0x2C + n]) for n in range(4)]

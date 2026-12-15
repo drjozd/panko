@@ -1,3 +1,0 @@
-Ring spells on the ring itself: while a spell is switched on, the ring reads motion 100 times a second and picks out flicks, wrist snaps and shakes.
-With spells off, the ring runs as it did on 1.213.
-Keeps 1.213's battery level and 1.211's skipping of readings off the finger.

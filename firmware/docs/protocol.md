@@ -28,6 +28,41 @@ without guessing from the version number.
 | `b5` / `b5 01 bits` (1.209) | rest windows: state / set what runs (bit 0 windows, 1 oxygen check after a steady one, 2 they replace the timed readings while still) | `b5 cfg still_min hr_mode ox(bit 0 running, bit 1 a window's check) blocks_ok first(u32 @6) next(u32 @10) last_window_minute(u32 @14) fails(@18)` |
 | `b6 seq(u32)` (1.209) | rest block seq, or the oldest kept after it | `b6 state seq(u32 @2) minute(u32 @6, UTC) rmssd bpm breaths_x4 odd_pct ox flags next(u32 @16)`; state 1 a block, 0 none from seq on, 2 lost to a power cut; flags bit 0 steady pulse, 1 ox real, 2 cut short; ox is the figure x (70 reads 79 %, 99 and up 99 %) |
 | `b7` / `b7 01` (1.211) | wear state; `01` reads the chip temperature now | `b7 off_finger still_min cal(u16 @3) raw(u16 @5) checks_off(u16 @7) probe_green(u32 @9) probe_dark(u32 @13) led offset charging`; chip °C = 25 + (raw − cal) / 147.2; off_finger = under 30 °C (no timed readings, no rest windows until the ring moves); probe_* = the last heart-rate reading's calibration probe (LED 64, on-time 5) |
+| `bc` / `bc 02` / `bc 01 on green_min(u32) dark_max(u32) ir_min(u32)` (1.215) | light wear check: state / thresholds / turn it on (1) or off (0) and set the thresholds (0 = built-in: green 25000, dark 268000, infrared 22000; back to these on restart) | state: `bc 00 on off_finger hold_reason current_reason readings_ended(u16 @6) ir_back(u32 @8) green_back(u32 @12) dark(u32 @16)` (the last heart-rate reading's probe); thresholds (`bc 01`/`bc 02`): `bc 01 on green_min(u32 @3) dark_max(u32 @7) ir_min(u32 @11)`; unasked: `bc 03 reason` a live reading on hold (no finger, light off), `bc 04` the finger is back and it carries on |
+
+## Light wear check (1.215)
+Before a heart-rate reading's long green pulses start, the ring checks for a finger:
+1. **Infrared probe** (about 0.5 s, invisible): blood oxygen's mode with only the infrared LED at its probe current
+   (16, on-time 5). The least infrared coming back (`ir − dark`) over four results must reach `ir_min`
+   (reason 4). Skin and blood send infrared back far better than air, cloth or a desk.
+2. **Green probe**: stock's calibration probe (LED 64, on-time 5), read four times. The least `green − dark` must reach
+   `green_min` (reason 1). One result can be thrown far off by a flickering room light (a desk read 28k once, 5.8k
+   twice); a finger stays put.
+3. **Room light**: the most `dark` (LEDs off) seen must stay at or below `dark_max` (reason 2).
+
+While measuring it keeps checking:
+- Every pass (100 ms) the dark result, with the dark offset put back, is compared with `dark_max`; three in a row
+  above it end the reading (reason 2).
+- The level watch (three results outside 100000..400000, which taking the ring off sets off) runs the whole check
+  again from the infrared probe instead of only searching the offset. A ring pulled off mid-reading goes dark within
+  about a second.
+
+Measured on the test ring, 15 Dec (green probe, 3 runs each): finger 29.6–30.6k with dark 259.9k; desk 5.8k (28k
+once); closed drawer 13.7k; clothing below 0; phone torch 5.3k with dark 270.2–270.8k. On 1.215 (15 Dec, same ring,
+four-result probes): finger infrared 43–48k, green 47–54k, dark about 263k; desk infrared 1228 (stopped in 0.92 s);
+phone torch infrared 1444, dark 265k (0.92 s); closed box infrared 12088, green 17387 (1.61 s, green caught it);
+pulled off mid-reading: dark in about 1.1 s. Hence green 25000, infrared 22000.
+
+**A live reading waits for the finger** (`14`): with no finger its sensor goes off at once and the ring sends
+`bc 03 <reason>` (on hold). While the reading is still wanted (the app re-posts `14`; it ends 25 s after the last)
+the ring runs the infrared probe, invisible, once a second. A finger again: `bc 04`, the green light back, the
+reading starts afresh. Still none when it runs out: `27 <reason>`.
+
+Otherwise (a timed reading, a rest window, blood oxygen) no finger ends it: the sensor stops at once (light off), a live reading that runs out ends with `27 <reason>`, blood oxygen with `28 03`
+(stock's own infrared test), a rest window ends unsteady, and the ring counts as off until it moves (no timed
+readings, no rest windows; the minute is logged as tried without a pulse, so the wear rule turns its block off).
+`27 00` / `28 00` is a normal end; stock and older Panko send a bare `27` / `28`. `bc 01 00 …` turns the check off:
+stock's start and level watch exactly.
 
 `b1` and `b4` work on sequence numbers, so Panko syncs "everything after N" with no weekdays and no ring clock
 arithmetic. Record layout: core/pk_log.h. Beat detection: core/pk_beats.h (tested in tests/test_beats.c against

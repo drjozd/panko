@@ -210,6 +210,9 @@ private fun Modifier.bleed(by: Dp): Modifier = layout { measurable, constraints 
     layout(constraints.maxWidth, p.height) { p.place(-extra / 2, 0) }
 }
 
+/** How long "Not worn" stays in the ring pill after the ring last found no finger. */
+private const val NOT_WORN_SHOW_S = 15 * 60L
+
 /** Connection + battery in one pill. Tap opens the Ring tab. */
 @Composable
 fun RingStatus(live: LiveRing, onClick: () -> Unit) {
@@ -218,6 +221,9 @@ fun RingStatus(live: LiveRing, onClick: () -> Unit) {
     val text = when {
         live.syncing -> "Syncing"
         live.connected && live.docked -> "Charged"
+        // the ring ended a reading for want of a finger lately (firmware 1.215+); a pulse since clears it
+        live.connected && !live.onCharger && live.notWornAtUtc > 0 && System.currentTimeMillis() / 1000 - live.notWornAtUtc < NOT_WORN_SHOW_S ->
+            "Not worn" + (live.battery?.let { " · $it%" } ?: "")
         live.connected -> live.battery?.let { "$it%" } ?: "Connected"
         connecting -> "Connecting"
         else -> "Not connected"
