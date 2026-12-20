@@ -149,6 +149,8 @@ class RingSession(
         const val KEEPALIVE_MS = 15_000L
         /** How often the chip temperature is read while the ring is worn. */
         const val TEMPERATURE_EVERY_MS = 5 * 60_000L
+        /** A chip temperature older than this says nothing about whether the ring is on a finger now. */
+        const val NUDGE_TEMP_FRESH_S = 20 * 60L
         const val SYNC_EVERY_MS = 30 * 60_000L
         /** Silent passes in a row before Today says history is missing. */
         const val SILENT_PASSES_TO_WARN = 5
@@ -1013,11 +1015,28 @@ class RingSession(
 
     private fun checkInactivity() {
         if (!prefs.nudgesOn || !live.value.connected) return
+        // a ring on the desk or the charger is still, but you aren't sitting: no reminder, and the 50 minutes start
+        // again once it's back on a finger
+        if (!wornForNudges()) { inactivity.notWorn(nowUtc()); return }
         // the waking day is everything outside the night, the same day the Activity screen measures
         if (inactivity.shouldNudge(nowUtc(), !inNight())) {
             host.nudge()
             store.log("Nudge: still for 50 minutes")
         }
+    }
+
+    /**
+     * On a finger, as far as Panko can tell: off the charger, and neither the latest chip temperature (under 30 °C,
+     * [panko.core.OffFinger]) nor a newer "no finger" from the ring's light check (firmware 1.215+) says otherwise.
+     */
+    private fun wornForNudges(): Boolean {
+        val s = live.value
+        if (s.onCharger) return false
+        val t = s.chipTemp
+        val tempFresh = t != null && nowUtc() - s.chipTempAtUtc <= NUDGE_TEMP_FRESH_S
+        if (s.notWornAtUtc > 0 && (!tempFresh || s.notWornAtUtc >= s.chipTempAtUtc)) return false
+        if (tempFresh && t!! * 100 < panko.core.OffFinger.WORN_MIN_CENTI) return false
+        return true
     }
 
     // ---- housekeeping --------------------------------------------------------------------------------

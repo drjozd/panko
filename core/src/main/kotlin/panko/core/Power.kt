@@ -111,6 +111,16 @@ class InactivityTracker(
         while (samples.size > 2 && samples.first().first < utc - stillMinutes * 60L * 2) samples.removeFirst()
     }
 
+    /**
+     * The ring is off the finger or on its charger: lying still there isn't you sitting still. The still minutes start
+     * again from [utc], so a reminder needs [stillMinutes] of wearing it without moving.
+     */
+    fun notWorn(utc: Long) {
+        val last = samples.lastOrNull() ?: return
+        samples.clear()
+        samples.addLast(utc to last.second)
+    }
+
     private fun stepsAt(utc: Long): Int = samples.lastOrNull { it.first <= utc }?.second ?: samples.firstOrNull()?.second ?: 0
 
     /** True when a nudge should go out now; records it. [inWindow] = within the user's active hours. */

@@ -19,6 +19,8 @@ class SyntheticLife(
     private val seed: Long = 7,
     /** Nights (dated by the morning they end) the ring spent in its case instead of on the finger. */
     private val caseNights: Set<LocalDate> = emptySet(),
+    /** Between walks, sits without a single step (a desk day) instead of pottering about. */
+    private val deskDay: Boolean = false,
 ) {
 
     data class DayPlan(
@@ -71,7 +73,7 @@ class SyntheticLife(
         if (p.runs.any { t in it }) return 150 + noise(t, 12)
         if (p.walks.any { t in it }) return if (noise(t, 20) == 0) 20 else 98 + noise(t, 14)
         // around the house: mostly still, now and then a few steps
-        return if (noise(t, 9) == 0) 8 + noise(t + 7, 30) else 0
+        return if (!deskDay && noise(t, 9) == 0) 8 + noise(t + 7, 30) else 0
     }
 
     /** True heart rate in the minute starting at [t], or null if the ring is off the finger. */
