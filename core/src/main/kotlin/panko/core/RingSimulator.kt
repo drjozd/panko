@@ -29,6 +29,8 @@ class RingSimulator(
 
     var battery = 87; private set
     var charging = false
+    /** The chip temperature A0 10 answers with (firmware V120+), or null for no answer. */
+    var chipCelsius: Double? = null
     /** In the case: charges 1% every 30 s, pushing each step like the real ring; the flag stays on until half an hour after 100%. */
     var inCase = false
         set(v) { field = v; charging = v; fullSinceMs = 0L; lastChargeMs = nowMs(); pushBattery = true }
@@ -85,6 +87,10 @@ class RingSimulator(
             0x3a -> listOf(Emission(20, pkt(0x3a)))
             0x50 -> { streaming = Bytes.u8(p, 1) and 1 != 0; pulseStream = firmwareVersion >= 124 && Bytes.u8(p, 1) and 2 != 0; emptyList() }
             0x04 -> emptyList() // buzz
+            0xa0 -> chipCelsius?.takeIf { Bytes.u8(p, 1) == 0x10 }?.let { c ->
+                val cal = 0x2000
+                listOf(Emission(30, pkt(0xa0, 0x11) { b -> b[2] = (cal and 0xff).toByte(); b[3] = (cal shr 8).toByte(); Bytes.putU32(b, 4, cal + Math.round((c - 25.0) * 147.2)) }))
+            } ?: emptyList()
             0xb6 -> if (firmwareVersion >= 209) listOf(Emission(30, restBlock(Bytes.u32(p, 1)))) else emptyList()
             0xb5 -> if (firmwareVersion >= 209) listOf(Emission(30, pkt(0xb5, 7, restStillMinutes, 0, 0, if (restLogOpen) 1 else 0) {
                 // a log that didn't open reports no records (and b6 answers "none")

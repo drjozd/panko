@@ -208,4 +208,14 @@ class AnalyticsTest {
         assertTrue(!tr.shouldNudge(t0 + 105 * 60, inWindow = true))
         assertTrue(!tr.shouldNudge(t0 + 200 * 60, inWindow = false))
     }
+
+    /** Off the finger the ring lies still, but that's not you: the still minutes start again once it's back on. */
+    @Test fun stillMinutesStartAgainAfterTheRingWasOff() {
+        val tr = InactivityTracker(stillMinutes = 50, moveSteps = 50)
+        val t0 = 1_000_000L
+        tr.onTotal(t0, 1000)
+        tr.notWorn(t0 + 45 * 60) // on the desk until now
+        assertTrue(!tr.shouldNudge(t0 + 55 * 60, inWindow = true))
+        assertTrue(tr.shouldNudge(t0 + 96 * 60, inWindow = true)) // 51 still minutes back on the finger
+    }
 }

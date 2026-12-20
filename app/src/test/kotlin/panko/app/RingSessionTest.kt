@@ -34,7 +34,7 @@ class RingSessionTest {
     private val start = LocalDate.of(2026, 10, 27).atTime(9, 0).atZone(zone).toEpochSecond()
 
     /** A tiny event loop with a virtual clock. Wall time can be made to jump; elapsed time never does. */
-    private inner class World(private val startUtc: Long = start) {
+    private inner class World(private val startUtc: Long = start, deskDay: Boolean = false) {
         var elapsed = 0L
         var wallOffsetS = 0L
         /** The phone's time zone; tests move it to simulate travel. */
@@ -46,7 +46,7 @@ class RingSessionTest {
 
         val prefs = MemoryPrefs()
         val store = MemoryStore()
-        val life = SyntheticLife(zone)
+        val life = SyntheticLife(zone, deskDay = deskDay)
         val sim = RingSimulator(life, { utc() * 1000 })
         /** Stored heart-rate minutes in [from, to) whose value isn't what the person's heart actually did then. */
         fun misplacedHeartRate(from: Long, to: Long) =
@@ -561,6 +561,31 @@ class RingSessionTest {
         w.begin(); w.runFor(3 * 3_600_000L)
         assertEquals(w.store.logs.count { it.startsWith("Nudge") }, w.nudges)
         assertTrue("no 0x04 buzz sent to the ring", w.transport!!.sent.none { (it[0].toInt() and 0xff) == 0x04 })
+    }
+
+    /** A still day, the ring reporting its chip at [celsius] (null: no reading), on its charger or not. */
+    private fun nudgesOnAStillDay(celsius: Double?, charging: Boolean = false): Int {
+        val w = World(startUtc = LocalDate.of(2026, 10, 27).atTime(9, 0).atZone(zone).toEpochSecond(), deskDay = true)
+        w.prefs.nudgesOn = true
+        w.sim.firmwareVersion = 124
+        w.sim.chipCelsius = celsius
+        w.sim.charging = charging
+        w.begin(); w.pumpSim(); w.runFor(10 * 3_600_000L)
+        return w.nudges
+    }
+
+    /** Worn, a still working day brings move reminders: the baseline the next tests compare against. */
+    @Test fun aStillDayOnTheFingerBringsMoveReminders() {
+        assertTrue(nudgesOnAStillDay(34.0) > 0)
+    }
+
+    /** Off the finger, the ring lies still but you aren't sitting: no move reminders. */
+    @Test fun noMoveRemindersWhileTheRingIsOffTheFinger() {
+        assertEquals(0, nudgesOnAStillDay(22.0))
+    }
+
+    @Test fun noMoveRemindersWhileTheRingIsOnItsCharger() {
+        assertEquals(0, nudgesOnAStillDay(34.0, charging = true))
     }
 
     @Test fun keepAlivesAndPeriodicSyncKeepGoingAfterTheClockGoesBack() {
