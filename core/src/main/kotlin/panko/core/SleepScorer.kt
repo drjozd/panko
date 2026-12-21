@@ -97,7 +97,8 @@ object SleepScorer {
     /** Scores the night that ends on the morning of [date] (window: 18:00 the day before → 14:00 on [date], local). */
     fun score(date: LocalDate, zone: ZoneId, input: Input): Result {
         val winStart = date.minusDays(1).atTime(LocalTime.of(18, 0)).atZone(zone).toEpochSecond()
-        val winEnd = minOf(date.atTime(LocalTime.of(14, 0)).atZone(zone).toEpochSecond(), floorMinute(input.stepsKnownUntilUtc))
+        val fullEnd = date.atTime(LocalTime.of(14, 0)).atZone(zone).toEpochSecond()
+        val winEnd = minOf(fullEnd, floorMinute(input.stepsKnownUntilUtc))
         if (winEnd - winStart < 3 * 3600) return Result.Rejected(NoNight.NOT_SYNCED)
         val n = ((winEnd - winStart) / 60).toInt()
         val t0 = winStart
@@ -155,16 +156,19 @@ object SleepScorer {
         // what Panko would have called the night without you
         val detectedPeriod = if (ringWins) ringPeriod else estimated
         val fixed = corr?.let { c ->
-            val s = ((maxOf(c.startUtc, winStart) - t0) / 60).toInt(); val e = ((minOf(c.endUtc, winEnd) - t0) / 60).toInt()
+            // up to 14:00 whatever has synced: with the ring out of reach since the early morning, a wake time after
+            // its last sync used to be cut back to that sync, so the night's times didn't move until it reconnected
+            val s = ((maxOf(c.startUtc, winStart) - t0) / 60).toInt(); val e = ((minOf(c.endUtc, fullEnd) - t0) / 60).toInt()
             if (e - s >= NightEdits.MIN_NIGHT_MIN) s to e else null
         }
         if (fixed != null && corr != null) {
             start = fixed.first; end = fixed.second
-            val coded = (start until end).count { codes[it] >= 0 }
+            // minutes past [n] are past the last sync: nothing is known about them yet
+            val coded = (start until minOf(end, n)).count { codes[it] >= 0 }
             source = if (coded * 2 >= end - start) Source.RING else Source.ESTIMATED
             stages = IntArray(end - start) { k ->
                 val i = start + k
-                val c = codes[i]
+                val c = if (i < n) codes[i] else -1
                 when {
                     NightEdits.awakeAt(corr, t0 + i * 60L) -> AWAKE
                     // time you added to the night is sleep on your word: whatever made Panko leave it out (a restless
