@@ -558,7 +558,7 @@ private fun PankoContent(vm: MainViewModel) {
             onReading = { showTags = false; addReading = panko.core.ManualReading.Kind.TEMPERATURE })
     }
     if (scanning) ScanSheet(scanState,
-        onChoose = { f -> scanner.stop(); scanning = false; vm.connectTo(f.address, f.name); toast("Connecting to ${f.name}…") },
+        onChoose = { f -> scanner.stop(); scanning = false; vm.connectTo(f.address, f.name); toast("Connecting to ${f.model?.label ?: f.name}…") },
         onEnterAddress = { dialog = Dialog.EnterAddress }, onRetry = { scanner.start() },
         onDismiss = { scanner.stop(); scanning = false })
 
