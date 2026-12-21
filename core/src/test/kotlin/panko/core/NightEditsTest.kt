@@ -145,4 +145,40 @@ class NightEditsTest {
         assertTrue(fixed.score < plain.score)
         assertTrue(fixed.notes.any { it.startsWith("Times corrected by you") })
     }
+
+    /**
+     * 21 Dec 2026: moving "Fell asleep" an hour earlier changed the times under the total but not the total: the
+     * ring's codes (0 outside its own sleep) and a restless hand counted every added minute as awake.
+     */
+    @Test fun timeYouAddToTheNightCountsAsSleep() {
+        // the ring coded 00:00–07:00 as sleep and everything else as awake; a restless hour before it, a walk at 07:30
+        val steps = HashMap<Long, Int>(); val hr = HashMap<Long, Int>(); val codes = HashMap<Long, Int>(); val motion = HashMap<Long, Int>()
+        val (from, to) = NightEdits.window(date, zone)
+        val coded = local(date, 0, 0) until local(date, 7, 0)
+        val inBed = local(eve, 23, 0) until local(date, 8, 0)
+        var t = from
+        while (t < to) {
+            if (t !in inBed && (t / 60) % 3 == 0L) steps[t] = 20
+            if (t in local(date, 7, 30) until local(date, 7, 35)) steps[t] = 15
+            if (t in local(eve, 23, 0) until local(date, 0, 0) && (t / 60) % 4 == 0L) motion[t] = 200
+            codes[t] = if (t in coded) 50 else 0
+            if ((t / 60) % 10 == 0L) hr[t] = if (t in inBed) 55 else 80
+            t += 60
+        }
+        val input = SleepScorer.Input(steps, codes, hr, motion, stepsKnownUntilUtc = to + 3600)
+        val plain = SleepScorer.score(date, zone, input).nightOrNull!!
+        assertEquals(local(date, 0, 0), plain.onsetUtc)
+        assertEquals(local(date, 7, 0), plain.wakeUtc)
+        val c = NightEdits.apply(plain.onsetUtc to plain.wakeUtc, listOf(edit(NightEdits.Kind.BOUNDS, local(eve, 23, 0), local(date, 8, 0))))
+        val fixed = SleepScorer.score(date, zone, input.copy(correction = c)).nightOrNull!!
+        assertEquals(local(eve, 23, 0), fixed.onsetUtc)
+        assertEquals(local(date, 8, 0), fixed.wakeUtc)
+        // two hours added, all of it asleep but the five minutes on your feet
+        assertEquals(plain.asleepMin + 120 - 5, fixed.asleepMin)
+        assertEquals(plain.awakeMin + 5, fixed.awakeMin)
+        // time you mark awake in the part you added still counts as awake
+        val lay = NightEdits.apply(plain.onsetUtc to plain.wakeUtc, listOf(edit(NightEdits.Kind.BOUNDS, local(eve, 23, 0), local(date, 8, 0)),
+            edit(NightEdits.Kind.AWAKE, local(eve, 23, 0), local(eve, 23, 30))))
+        assertEquals(fixed.asleepMin - 30, SleepScorer.score(date, zone, input.copy(correction = lay)).nightOrNull!!.asleepMin)
+    }
 }
