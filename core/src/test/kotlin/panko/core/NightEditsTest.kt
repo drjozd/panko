@@ -181,4 +181,29 @@ class NightEditsTest {
             edit(NightEdits.Kind.AWAKE, local(eve, 23, 0), local(eve, 23, 30))))
         assertEquals(fixed.asleepMin - 30, SleepScorer.score(date, zone, input.copy(correction = lay)).nightOrNull!!.asleepMin)
     }
+
+    /**
+     * 21 Dec 2026: with the ring disconnected since the early morning, setting a wake time after its last sync left
+     * the night's times where they were until the ring reconnected: the corrected end was cut back to that sync.
+     */
+    @Test fun aWakeTimeAfterTheLastSyncIsKept() {
+        val steps = HashMap<Long, Int>(); val hr = HashMap<Long, Int>()
+        val (from, _) = NightEdits.window(date, zone)
+        val synced = local(date, 6, 0)
+        var t = from
+        while (t < synced) {
+            val still = t in local(eve, 23, 0) until local(date, 5, 30)
+            if (!still && (t / 60) % 3 == 0L) steps[t] = 20
+            if ((t / 60) % 10 == 0L) hr[t] = if (still) 55 else 80
+            t += 60
+        }
+        val input = SleepScorer.Input(steps, emptyMap(), hr, stepsKnownUntilUtc = synced)
+        val plain = SleepScorer.score(date, zone, input).nightOrNull!!
+        assertTrue(plain.wakeUtc <= synced)
+        val c = NightEdits.apply(plain.onsetUtc to plain.wakeUtc, listOf(edit(NightEdits.Kind.BOUNDS, plain.onsetUtc, local(date, 7, 30))))
+        val fixed = SleepScorer.score(date, zone, input.copy(correction = c)).nightOrNull!!
+        assertEquals(plain.onsetUtc, fixed.onsetUtc)
+        assertEquals(local(date, 7, 30), fixed.wakeUtc)
+        assertEquals((fixed.wakeUtc - fixed.onsetUtc) / 60, fixed.stages.size.toLong())
+    }
 }
