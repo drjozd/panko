@@ -149,8 +149,11 @@ object SleepScorer {
         val ringIsSlower = ringPeriod != null && estimated != null && ringPeriod.second - ringPeriod.first >= MIN_PERIOD &&
             overlapShare(ringPeriod, estimated) == 0.0 &&
             (level(ringPeriod)?.let { r -> level(estimated)?.let { e -> r * SLEEP_LEVEL_MARGIN < e } } ?: false)
+        val ringWins = ringPeriod != null && (estimated == null || overlapShare(ringPeriod, estimated) > 0.5 || ringIsSlower)
         // your own times win over both; the ring's codes still decide the awake minutes where they cover most of it
         val corr = input.correction
+        // what Panko would have called the night without you
+        val detectedPeriod = if (ringWins) ringPeriod else estimated
         val fixed = corr?.let { c ->
             val s = ((maxOf(c.startUtc, winStart) - t0) / 60).toInt(); val e = ((minOf(c.endUtc, winEnd) - t0) / 60).toInt()
             if (e - s >= NightEdits.MIN_NIGHT_MIN) s to e else null
@@ -164,6 +167,10 @@ object SleepScorer {
                 val c = codes[i]
                 when {
                     NightEdits.awakeAt(corr, t0 + i * 60L) -> AWAKE
+                    // time you added to the night is sleep on your word: whatever made Panko leave it out (a restless
+                    // hand, the ring's codes stopping early) can't count it as awake again. Only walking does.
+                    detectedPeriod == null || i < detectedPeriod.first || i >= detectedPeriod.second ->
+                        if ((input.steps[t0 + i * 60L] ?: 0) > 0) AWAKE else LIGHT
                     source == Source.ESTIMATED || c < 0 -> if (active[i]) AWAKE else LIGHT
                     c == 0 -> AWAKE
                     c >= 80 -> DEEP
@@ -171,7 +178,7 @@ object SleepScorer {
                 }
             }
             notes.add("Times corrected by you (${corr.edits} ${if (corr.edits == 1) "change" else "changes"}).")
-        } else if (ringPeriod != null && (estimated == null || overlapShare(ringPeriod, estimated) > 0.5 || ringIsSlower)) {
+        } else if (ringPeriod != null && ringWins) {
             source = Source.RING
             start = ringPeriod.first; end = ringPeriod.second
             stages = IntArray(end - start) { k ->
