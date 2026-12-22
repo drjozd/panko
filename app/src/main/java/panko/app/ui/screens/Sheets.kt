@@ -118,6 +118,7 @@ fun ScanSheet(state: RingScanner.State, onChoose: (RingScanner.Found) -> Unit, o
         if (state.scanning) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.primary, trackColor = c.surfaceRaised)
         Spacer(Modifier.height(Space.s))
         Text(state.error ?: when {
+            state.found.count { it.likelyRing } > 1 -> "Tap your ring. Not sure which? Hold it against the phone and watch which one reads \"right here\"."
             state.found.any { it.likelyRing } -> "Tap your ring. Keep it close to the phone."
             state.seenTotal == 0 -> "Looking… keep the ring close. If nothing shows up, switch Location on (some phones hide Bluetooth results without it)."
             else -> "Seen ${state.seenTotal} Bluetooth devices, none that looks like a ring yet. Unpair it in the phone's Bluetooth settings and close JRing."
@@ -128,7 +129,9 @@ fun ScanSheet(state: RingScanner.State, onChoose: (RingScanner.Found) -> Unit, o
         if (rings.isNotEmpty()) CardTitle("Rings")
         rings.forEachIndexed { i, f ->
             if (i > 0) Hairline()
-            SettingRow(f.name, "Connect", "${f.detail} · ${f.address}", icon = R.drawable.ic_trip_origin) { onChoose(f) }
+            val model = f.model
+            SettingRow(model?.label ?: f.name, "Connect", (if (model != null) "${f.name} · " else "") + "${f.detail} · ${f.address}",
+                icon = R.drawable.ic_trip_origin) { onChoose(f) }
         }
         if (others.isNotEmpty()) {
             Spacer(Modifier.height(Space.l))

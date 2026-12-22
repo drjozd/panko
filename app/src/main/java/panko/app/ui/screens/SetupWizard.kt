@@ -356,7 +356,7 @@ private fun FindRing(s: SetupState, a: SetupActions) {
 @Composable
 private fun RingStatus(s: SetupState) {
     val c = Panko.colors
-    val name = s.chosen?.name ?: "your ring"
+    val name = s.chosen?.let { it.model?.label ?: it.name } ?: "your ring"
     PankoCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.ring_photo), null, Modifier.height(56.dp))
@@ -383,6 +383,16 @@ private fun RingStatus(s: SetupState) {
     }
 }
 
+/** The colours Kmart's rings come in, for the dot beside a ring in a list. The pale backdrop keeps a black ring visible in the dark theme. */
+internal object RingSwatch {
+    val BACKDROP = Color(0xFFECEDF0)
+    fun of(colour: panko.core.RingCatalog.Colour): Color = when (colour) {
+        panko.core.RingCatalog.Colour.BLACK -> Color(0xFF25262B)
+        panko.core.RingCatalog.Colour.SILVER -> Color(0xFF9EA4AE)
+        panko.core.RingCatalog.Colour.ROSE_GOLD -> Color(0xFFD4957F)
+    }
+}
+
 @Composable
 private fun ScanList(scan: RingScanner.State, a: SetupActions) {
     val c = Panko.colors
@@ -390,6 +400,7 @@ private fun ScanList(scan: RingScanner.State, a: SetupActions) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(when {
             scan.error != null -> scan.error
+            rings.size > 1 -> "Tap your ring. Not sure which? Hold it against the phone."
             rings.isNotEmpty() -> "Tap your ring"
             scan.scanning -> "Looking for rings…"
             else -> "No ring found yet"
@@ -401,16 +412,20 @@ private fun ScanList(scan: RingScanner.State, a: SetupActions) {
     if (scan.scanning) LinearProgressIndicator(Modifier.fillMaxWidth().clip(RoundedCornerShape(2.dp)), color = c.primary, trackColor = c.surfaceRaised)
     Spacer(Modifier.height(Space.m))
     rings.forEach { f ->
-        PankoCard(Modifier.padding(bottom = Space.s), onClick = { a.choose(f) }, onClickLabel = "Connect to ${f.name}",
+        // a ring on factory firmware says its size and colour: that is the title, drawn in the ring's own colour
+        val model = f.model
+        PankoCard(Modifier.padding(bottom = Space.s), onClick = { a.choose(f) }, onClickLabel = "Connect to ${model?.label ?: f.name}",
             padding = androidx.compose.foundation.layout.PaddingValues(Space.l)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(CircleShape).background(c.primary.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-                    PankoIcon(R.drawable.ic_trip_origin, null, tint = c.primary)
+                Box(Modifier.size(44.dp).clip(CircleShape).background(if (model != null) RingSwatch.BACKDROP else c.primary.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center) {
+                    PankoIcon(R.drawable.ic_trip_origin, null, tint = model?.let { RingSwatch.of(it.colour) } ?: c.primary,
+                        size = if (model != null) 28.dp else 22.dp)
                 }
                 Spacer(Modifier.width(Space.l))
                 Column(Modifier.weight(1f)) {
-                    Text(f.name, style = Panko.type.bodyStrong, color = c.text)
-                    Text(f.detail, style = Panko.type.caption, color = c.textMuted)
+                    Text(model?.label ?: f.name, style = Panko.type.bodyStrong, color = c.text)
+                    Text(if (model != null) "${f.name} · ${f.detail}" else f.detail, style = Panko.type.caption, color = c.textMuted)
                 }
                 Text("Connect", style = Panko.type.bodyStrong, color = c.primary)
             }

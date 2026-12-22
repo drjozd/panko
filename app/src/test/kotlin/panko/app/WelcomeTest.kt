@@ -57,6 +57,13 @@ class WelcomeTest(private val variant: String) {
         SetupState(SetupStep.PERMISSIONS, bluetooth = Grant.BLOCKED, notifications = Grant.ALLOWED))
     @Test fun ringScanning() = wizard("setup-ring-scanning", SetupState(SetupStep.RING, bluetooth = Grant.ALLOWED,
         scan = RingScanner.State(scanning = true, found = listOf(ring), seenTotal = 7)))
+    /** Three rings in one car: factory rings say their size and colour, one already on Panko's firmware only its name. */
+    @Test fun ringSeveral() = wizard("setup-ring-several", SetupState(SetupStep.RING, bluetooth = Grant.ALLOWED,
+        scan = RingScanner.State(scanning = true, seenTotal = 11, found = listOf(
+            RingScanner.Found("02:00:00:00:00:01", "Anko43721207", "right here · -44 dBm", true),
+            RingScanner.Found("02:00:00:00:00:02", "Anko43796311", "close · -61 dBm", true),
+            RingScanner.Found("02:00:00:00:00:03", "Anko43796298", "nearby · -72 dBm", true),
+            ring))))
     @Test fun ringNone() = wizard("setup-ring-none", SetupState(SetupStep.RING, bluetooth = Grant.ALLOWED,
         scan = RingScanner.State(scanning = false, seenTotal = 5)))
     @Test fun ringConnected() = wizard("setup-ring-connected", SetupState(SetupStep.RING, bluetooth = Grant.ALLOWED,
