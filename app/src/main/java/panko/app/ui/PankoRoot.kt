@@ -342,6 +342,7 @@ private fun PankoContent(vm: MainViewModel) {
         },
     )
 
+    FestiveOverlay()
     PankoScaffold(tab, showNav = page == null, onTab = { tab = it },
         onAdd = if (settings.hasRing && screens.today != null) ({ showTags = true }) else null) {
         AnimatedContent(page, label = "page", transitionSpec = {
@@ -488,6 +489,7 @@ private fun PankoContent(vm: MainViewModel) {
                             pulseLine = { pulse.value },
                             trends = { showTrends = true },
                             setFeel = vm::setFeel, resetTuning = vm::resetTuning,
+                            markNotWorn = vm::markNotWorn, removeNotWorn = vm::removeNotWorn,
                         ), nowUtc)
                     }
                 }

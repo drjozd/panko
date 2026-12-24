@@ -1,5 +1,7 @@
 package panko.app.ui.components
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -302,7 +304,8 @@ fun Callout(text: String, title: String? = null, @DrawableRes icon: Int = R.draw
 @androidx.compose.runtime.Composable
 fun TabHeader(title: String, day: String?, daySub: String?, canGoForward: Boolean, onPrevious: () -> Unit, onNext: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = Space.s), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = Panko.type.headline, color = Panko.colors.text, modifier = Modifier.weight(1f))
+        Text(title, style = Panko.type.headline, color = Panko.colors.text,
+            modifier = Modifier.weight(1f).pointerInput(Unit) { detectTapGestures(onLongPress = { panko.app.ui.Festive.start() }) })
         if (day != null) {
             RoundIconButton(R.drawable.ic_chevron_left, "Previous day", onClick = onPrevious)
             Column(Modifier.widthIn(min = 92.dp).padding(horizontal = Space.xs), horizontalAlignment = Alignment.CenterHorizontally) {

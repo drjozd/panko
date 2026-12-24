@@ -1,6 +1,7 @@
 package panko.app
 
 import panko.app.alarm.WakeAlarm
+import panko.app.data.NotWorn
 import panko.app.data.FeelCheckIn
 import panko.app.data.ReadingKind
 import panko.app.data.ScreenTimeRecorder
@@ -486,6 +487,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---- fix this night (Sleep) ---------------------------------------------------------------------
 
     /** Saves a correction to a night and re-scores that night (only its days leave the screen engine's caches). */
+    /** Body › Not worn: leaves the readings of [fromUtc, toUtc) out of everything, until [removeNotWorn]. */
+    fun markNotWorn(fromUtc: Long, toUtc: Long) {
+        if (toUtc <= fromUtc) return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.addNotWorn(NotWorn(fromUtc, toUtc), System.currentTimeMillis() / 1000)
+            panko.screenEngine().touch(*daysOf(fromUtc, toUtc)); refresh()
+        }
+    }
+
+    fun removeNotWorn(n: NotWorn) {
+        viewModelScope.launch(Dispatchers.IO) { db.removeNotWorn(n.id); panko.screenEngine().touch(*daysOf(n.fromUtc, n.toUtc)); refresh() }
+    }
+
+    private fun daysOf(fromUtc: Long, toUtc: Long): Array<LocalDate> {
+        val zone = java.time.ZoneId.systemDefault()
+        val a = java.time.Instant.ofEpochSecond(fromUtc).atZone(zone).toLocalDate(); val b = java.time.Instant.ofEpochSecond(toUtc - 1).atZone(zone).toLocalDate()
+        return generateSequence(a) { it.plusDays(1) }.takeWhile { it <= b }.toList().toTypedArray()
+    }
+
     fun addNightEdit(e: panko.core.NightEdits.Edit) {
         viewModelScope.launch(Dispatchers.IO) { db.addNightEdit(e.copy(madeUtc = System.currentTimeMillis() / 1000)); panko.screenEngine().touch(e.date); refresh() }
     }

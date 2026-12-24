@@ -125,6 +125,9 @@ data class SleepState(
 )
 
 /** [edits] in the order made (the last one is what Undo removes); [neighbours] are (start, end) UTC seconds. */
+/** A stretch [fromUtc, toUtc) you marked as "I wasn't wearing the ring": its readings are left out until you remove the mark. */
+data class NotWorn(val fromUtc: Long, val toUtc: Long, val id: Long = 0)
+
 data class NightFix(val edits: List<panko.core.NightEdits.Edit>, val neighbours: List<Pair<Long, Long>>)
 
 /** One entry per night, oldest first; null where nothing was recorded. */
@@ -187,6 +190,8 @@ data class HeartState(
     val yours: YourReadings = YourReadings(),
     /** Today only: the "How do you feel?" check-in. */
     val feel: FeelState? = null,
+    /** The stretches of this day you marked as not worn. */
+    val notWorn: List<NotWorn> = emptyList(),
 )
 
 /**

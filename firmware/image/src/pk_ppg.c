@@ -46,7 +46,7 @@ static uint8_t ox_on_time __SECTION_ZERO("retention_mem_area0");
 static uint8_t ox_mask __SECTION_ZERO("retention_mem_area0");   /* phases of the frame being collected */
 static int32_t ox_w[3] __SECTION_ZERO("retention_mem_area0");   /* its words: phase 0 (no LED), 1 (red), 3 (infrared) */
 /* light-based wear check (1.215, pk_ppg.h): all zero after start-up = on, built-in thresholds */
-/* One struct, so the retained RAM it takes is known (24 bytes; 1.215 left about 20 to spare). Thresholds are kept in
+/* One struct, so the retained RAM it takes is known (24 bytes, all used from 1.219; 1.215 left about 20 to spare). Thresholds are kept in
  * eighths (0 = the built-in default). */
 static struct {
     pk_ppg_wear_probe_t wp;     /* the last reading's wear probe */
@@ -54,13 +54,16 @@ static struct {
     uint8_t off;                /* 1: the light check is turned off */
     uint8_t reason;             /* why the sensor stopped itself (PK_OFF_*) */
     uint8_t n;                  /* probe results seen in this probe */
-    uint8_t amb;                /* passes running with room light on the sensor */
+    uint8_t mode;               /* how the light check takes part in the reading that runs (PK_WEAR_*, pk_ppg_start) */
+    uint8_t said;               /* 1.219, PK_WEAR_ADVISE: what its probes made of this reading (PK_OFF_*) */
+    uint8_t pass;               /* 1.219: results of the probe that runs which sent enough light back */
 } wear __SECTION_ZERO("retention_mem_area0");
 #define wp wear.wp
 #define wear_light_off wear.off
+#define light_check (!wear.off && wear.mode != PK_WEAR_SKIP)    /* the probes run in the reading that is running */
+#define light_veto (light_check && wear.mode == PK_WEAR_JUDGE)  /* ... and "no finger" ends it */
 #define off_reason wear.reason
 #define probe_n wear.n
-#define amb_cnt wear.amb
 
 static uint16_t eighths(uint32_t v) { v = (v + 7u) / 8u; return (uint16_t)(v > 0xFFFFu ? 0xFFFFu : v); }
 
@@ -83,18 +86,30 @@ void pk_ppg_wear_get(bool *enabled, uint32_t *reflect_min, uint32_t *dark_max, u
 const pk_ppg_wear_probe_t *pk_ppg_wear_probe(void) { return &wp; }
 
 uint8_t pk_ppg_off_reason(void) { return off_reason; }
+uint8_t pk_ppg_wear_said(void) { return wear.said; }
 
-/* The probe's verdict on the worst of its results: PK_OFF_NONE on a finger (or with the check off). One result can
- * be thrown far either way by a flickering room light (desk, 15 Dec: 28k once, 5.8k twice); a finger stays put. */
-static uint8_t probe_off(uint32_t reflect, uint32_t dark)
+/* One probe result: counted when enough of the LED's light came back (each result is the LED-on phase less the
+ * LED-off phase beside it, so steady room light is already taken off). */
+static void probe_result(uint32_t reflect, bool infrared)
 {
     bool on;
     uint32_t rmin, dmax, irmin;
     pk_ppg_wear_get(&on, &rmin, &dmax, &irmin);
-    if (!on) return PK_OFF_NONE;
-    if (dark > dmax) return PK_OFF_AMBIENT;
-    if (reflect < rmin) return PK_OFF_DIM;
-    return PK_OFF_NONE;
+    if (probe_n == 0) wear.pass = 0;
+    if (reflect >= (infrared ? irmin : rmin)) wear.pass++;
+}
+
+/* A probe's verdict: true = no finger. 1.219: by the most of its results, not the worst one. Half of them or more
+ * must have sent enough light back. Up to 1.218 a single low result of the four ended the reading, and a light that
+ * flickers, or a finger that shifts, throws single results far either way (a desk, 15 Dec: 28k once, 5.8k twice).
+ * That desk still fails (one of three); a finger no longer has to hold all four. In light brighter than dark_max
+ * there is no verdict (1.217, pk_ppg.h). */
+static bool probe_off(uint8_t results)
+{
+    bool on;
+    uint32_t rmin, dmax, irmin;
+    pk_ppg_wear_get(&on, &rmin, &dmax, &irmin);
+    return on && wp.dark <= dmax && wear.pass * 2u < results;
 }
 #define PROBE_RESULTS 4     /* light check on: this many probe results (one a pass, 100 ms apart) before judging */
 
@@ -150,7 +165,7 @@ bool pk_ppg_stop(void)
     wr(0x2a, 0x00); wr(0x2b, 0x00); wr(0x16, 0x00);
     for (uint8_t i = 0; i < 3 && !(ok = wr(0x01, 0x01)); i++) arch_asm_delay_us(100);
     st = ST_OFF;
-    have0 = 0; ox_mask = 0; probe_n = 0; amb_cnt = 0;
+    have0 = 0; ox_mask = 0; probe_n = 0;
     return ok;
 }
 
@@ -241,23 +256,24 @@ static void wear_probe_step(void)
     if (st == ST_WP0) { if (!ox_apply(15)) { pk_ppg_stop(); return; } st = ST_WP1; return; }
     if (!phases4(ph)) return;
     uint32_t dark = ph[0], r = ph[3] > dark ? ph[3] - dark : 0;
+    probe_result(r, true);
     if (probe_n == 0 || r < wp.ir_reflect) wp.ir_reflect = r;
     if (dark > wp.dark) wp.dark = dark;
     if (++probe_n < WP_RESULTS) return;
     probe_n = 0;
-    bool on;
-    uint32_t rmin, dmax, irmin;
-    pk_ppg_wear_get(&on, &rmin, &dmax, &irmin);
-    if (wp.dark > dmax) { pk_ppg_stop(); off_reason = PK_OFF_AMBIENT; return; }
-    if (wp.ir_reflect < irmin) { pk_ppg_stop(); off_reason = PK_OFF_IR; return; }
+    if (probe_off(WP_RESULTS)) {
+        if (light_veto) { pk_ppg_stop(); off_reason = PK_OFF_IR; return; }
+        wear.said = PK_OFF_IR;                          /* 1.219: noted, and the reading goes on */
+    }
     if (!hr_setup()) off_reason = PK_OFF_NONE;          /* the sensor stopped answering: stopped, no verdict */
 }
 
-bool pk_ppg_start(void)
+bool pk_ppg_start(uint8_t wear_mode)
 {
+    wear.mode = wear_mode; wear.said = PK_OFF_NONE;
     off_reason = PK_OFF_NONE;
     stats.words = 0; stats.tags = 0; stats.max_count = 0; stats.recals = 0; stats.green = 0;
-    if (!wear_light_off) return wear_probe_start();
+    if (light_check) return wear_probe_start();
     return hr_setup();
 }
 
@@ -450,14 +466,16 @@ static void cal_step(void)
     stats.green = green;
     if (st == ST_CAL1) {
         stats.probe_green = green; stats.probe_dark = dark;
-        if (!wear_light_off) {
+        if (light_check) {
             uint32_t r = green > dark ? green - dark : 0;
+            probe_result(r, false);
             if (probe_n == 0 || r < wp.green_reflect) wp.green_reflect = r;
             if (dark > wp.dark) wp.dark = dark;                    /* the infrared probe's dark too */
             if (++probe_n < PROBE_RESULTS) return;                 /* the same probe settings, the next result */
             probe_n = 0;
-            uint8_t off = probe_off(wp.green_reflect, wp.dark);
-            if (off) { pk_ppg_stop(); off_reason = off; return; }  /* no finger: the green light goes out */
+            uint8_t off = probe_off(PROBE_RESULTS) ? PK_OFF_DIM : PK_OFF_NONE;
+            if (off && light_veto) { pk_ppg_stop(); off_reason = off; return; }  /* no finger: the green light goes out */
+            if (off && !wear.said) wear.said = off;                /* 1.219: noted, and the reading goes on */
         }
         idac_dark = dark > DARK_KNEE ? (uint8_t)((dark - DARK_KNEE) / 10000u) : 0;
         led = LED_MAX;
@@ -503,23 +521,11 @@ uint8_t pk_ppg_read(int32_t *ch0, int32_t *ch1, uint8_t max)
     uint32_t green, dark;
     if (phases(&green, &dark)) {
         stats.green = green;
-        /* 1.215: room light on the sensor, every pass. The dark result carries the dark offset taken off it (about
-         * 10000 a step, stock 0x07fc5434), so it is put back before the comparison. Three passes running: no finger. */
-        if (!wear_light_off) {
-            bool on;
-            uint32_t rmin, dmax, irmin;
-            pk_ppg_wear_get(&on, &rmin, &dmax, &irmin);
-            if (dark + (uint32_t)idac_dark * 10000u > dmax) {
-                if (++amb_cnt >= 3) { pk_ppg_stop(); off_reason = PK_OFF_AMBIENT; return 0; }
-            } else {
-                amb_cnt = 0;
-            }
-        }
         if (green < RUN_LO || green > RUN_HI) {
             if (--out_cnt == 0) {
                 WR_TABLE(ppg_cal_start);
                 if (stats.recals < 255) stats.recals++;
-                if (!wear_light_off) {
+                if (light_veto) {
                     /* 1.215: the wear probe again from the start (infrared, then green), so a ring taken off
                      * mid-reading is found within about a second (pk_ppg.h) */
                     wear_probe_start();

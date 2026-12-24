@@ -59,6 +59,7 @@ object Backup {
                         kind?.unit ?: "", c.getString(4) ?: "", c.getString(5) ?: "", quote(c.getString(6) ?: ""), quote(c.getString(7) ?: ""),
                         if (c.isNull(8)) "" else c.getDouble(8).toString(), iso(c.getLong(9), false)).joinToString(",") }
                 // your corrections to nights (Sleep › Fix this night), one row per change in the order made
+                csv("not_worn.csv", "from,to,made", "SELECT a, b, t FROM not_worn ORDER BY a") { c -> "${c.getLong(0)},${c.getLong(1)},${c.getLong(2)}" }
                 csv("night_edit.csv", "night,kind,from,to,made", "SELECT day, kind, a, b, t FROM night_edit ORDER BY id") { c ->
                     "${c.getString(0)},${c.getString(1)},${iso(c.getLong(2), false)},${iso(c.getLong(3), false)},${iso(c.getLong(4), false)}" }
                 // the motion recorder's takes (Gestures › Spells › Record moves): one row per take, readings as "x,y,z;…" in g

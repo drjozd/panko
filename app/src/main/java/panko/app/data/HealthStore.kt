@@ -79,6 +79,9 @@ interface HealthStore {
     /** Readings you typed in from other devices ([ManualReading]), oldest first. */
     fun manual(fromUtc: Long, toUtc: Long): List<panko.core.ManualReading> = emptyList()
 
+    /** Stretches you marked as "ring not worn" that touch [fromUtc, toUtc), oldest first ([WornStore] leaves their readings out). */
+    fun notWorn(fromUtc: Long, toUtc: Long): List<NotWorn> = emptyList()
+
     /** Your corrections to the night ending on the morning of [date] ([panko.core.NightEdits]), in the order made. */
     fun nightEdits(date: LocalDate): List<panko.core.NightEdits.Edit> = emptyList()
 

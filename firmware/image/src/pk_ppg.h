@@ -21,8 +21,20 @@
 
 /* At start-up: checks the ID and leaves the sensor powered down. */
 bool pk_ppg_init_off(void);
-/* Starts a heart-rate reading (steps 1 and the start of 2). */
-bool pk_ppg_start(void);
+/* Starts a heart-rate reading (steps 1 and the start of 2). wear_mode: the part the light-based wear check (below)
+ * takes in it.
+ *   PK_WEAR_JUDGE:  "no finger" ends the reading and puts the light out (1.215). For a reading the wearer asks for.
+ *   PK_WEAR_SKIP:   no probes; the reading starts as stock's (1.218's timed readings).
+ *   PK_WEAR_ADVISE: the probes run and their verdict is kept (pk_ppg_wear_said), but the reading goes on whatever
+ *                   they say (1.219). For the ring's own timed readings and rest windows: pk_app.c only tallies
+ *                   the verdict against whether a pulse was found.
+ * Why: up to 1.217 one failed probe ended any reading. On the tester's worn ring that was 326 readings in the 18
+ * hours after 1.217 went on, and 76 minutes with a still hand on the morning of 24 Dec logged no heart rate, though
+ * readings asked for in full sun minutes later found a pulse. Which probe turned them down wasn't recorded. */
+#define PK_WEAR_JUDGE 0
+#define PK_WEAR_SKIP 1
+#define PK_WEAR_ADVISE 2
+bool pk_ppg_start(uint8_t wear_mode);
 /* Returns whether the sensor acknowledged the power-down. */
 bool pk_ppg_stop(void);
 bool pk_ppg_running(void);
@@ -58,27 +70,34 @@ uint8_t pk_ppg_read(int32_t *ch0, int32_t *ch1, uint8_t max);
  *   dark:     the LED-off phase. About 260000-263000 under a finger; room light reaching the sensor lifts it.
  * The probe is read four times (about 0.4 s) and judged on the least light back and the most dark light: a
  * flickering room light can throw one result far off (desk run, 15 Dec: 28k once).
- * reflect below reflect_min, or dark above dark_max, means no finger: the sensor is stopped (the green light goes
- * out) and pk_ppg_off_reason() says why. While measuring it keeps checking: every pass (100 ms) the dark result
- * is compared with dark_max (three in a row above it: room light, no finger), and the level watch (three results
- * outside 100000..400000, which taking the ring off sets off) runs the whole wear probe again, infrared first,
- * instead of only searching the offset. So a ring pulled off mid-reading goes dark within about a second.
+ * reflect below reflect_min means no finger: the sensor is stopped (the green light goes out) and
+ * pk_ppg_off_reason() says why. While measuring it keeps checking: the level watch (three results outside
+ * 100000..400000, which taking the ring off sets off) runs the whole wear probe again, infrared first, instead of
+ * only searching the offset. So a ring pulled off mid-reading goes dark within about a second.
+ * Bright light (1.217): up to 1.216 a dark result above dark_max meant "room light on the sensor, no finger"
+ * (PK_OFF_AMBIENT), at the probes and on every pass of a reading. The ring's band is clear where it meets the hand,
+ * and daylight comes through it onto the sensor of a worn ring: from 16 Dec, with 1.215 and 1.216 on the tester's
+ * ring, whole days outdoors logged no reading at all (22 Dec: none from 09:23 to 17:01, 23,718 steps), while the
+ * nights stayed whole. Now a probe whose dark result is above dark_max gives no verdict either way: the reading
+ * starts as stock's would, and whether the ring is worn is left to the chip's temperature and to movement
+ * (pk_app.c's wear_check, which every timed reading and rest window asks first). Nothing is checked per pass.
  * Blood oxygen keeps stock's own finger test (reason 3).
  * Thresholds: 0 = the built-in default. enabled 0 turns the light check off (stock's behaviour).
  * Defaults from the test ring, 15 Dec 2026 (1.214, b7 probe, 3 runs each):
  *   on a finger, still: reflect 29559-30623, dark 259874-259916
  *   on the desk sensor-up: 5777; in a closed drawer: about 13700; clothing on the sensor: below 0
  *   under a phone torch: reflect about 5300, dark 270206-270795 (about 10500 above a finger)
- * 1.215 on the same ring (four-result probe): finger 46000-50000, a closed box 17387. reflect_min 25000;
- * dark_max 268000 is 8000 above the finger.
+ * 1.215 on the same ring (four-result probe): finger 46000-50000, a closed box 17387. reflect_min 25000.
+ * dark_max: 268000 (8000 above the finger indoors) up to 1.216; 320000 from 1.217, so the torch on the desk
+ * (about 270500) is still judged by the light it sends back. Provisional: no probe has been read in daylight yet.
  */
 #define PK_OFF_NONE 0
 #define PK_OFF_DIM 1        /* too little of the LED's light came back */
-#define PK_OFF_AMBIENT 2    /* room light reached the sensor */
+#define PK_OFF_AMBIENT 2    /* room light reached the sensor (1.215 and 1.216 only; never given from 1.217) */
 #define PK_OFF_OX 3         /* blood oxygen: stock's infrared test */
 #define PK_OFF_IR 4         /* too little infrared came back (the wear probe before a heart-rate reading) */
 #define PK_WEAR_REFLECT_MIN 25000u
-#define PK_WEAR_DARK_MAX 268000u
+#define PK_WEAR_DARK_MAX 320000u
 #define PK_WEAR_IR_MIN 22000u     /* 15 Dec, 1.215: finger 43000-48000, closed box 12088, torch 1444, desk 1228 */
 void pk_ppg_wear_config(bool enabled, uint32_t reflect_min, uint32_t dark_max, uint32_t ir_min);
 void pk_ppg_wear_get(bool *enabled, uint32_t *reflect_min, uint32_t *dark_max, uint32_t *ir_min);
@@ -88,6 +107,9 @@ typedef struct { uint32_t ir_reflect; uint32_t green_reflect; uint32_t dark; } p
 const pk_ppg_wear_probe_t *pk_ppg_wear_probe(void);
 /* Why the sensor stopped itself in the reading that just ended (PK_OFF_*); cleared by each start. */
 uint8_t pk_ppg_off_reason(void);
+/* PK_WEAR_ADVISE: what the probes made of the reading that runs or just ended (PK_OFF_NONE: a finger, or too bright
+ * to say); cleared by each start. */
+uint8_t pk_ppg_wear_said(void);
 
 typedef struct {
     uint16_t words;          /* FIFO words read since the last start */

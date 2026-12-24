@@ -86,6 +86,9 @@ data class HeartActions(
     /** "How do you feel?" (1–5) and resetting Ready's tuning. */
     val setFeel: (Int) -> Unit = {},
     val resetTuning: () -> Unit = {},
+    /** "I wasn't wearing the ring" from, to (UTC seconds), and taking such a mark away again. */
+    val markNotWorn: (Long, Long) -> Unit = { _, _ -> },
+    val removeNotWorn: (panko.app.data.NotWorn) -> Unit = {},
 )
 
 /**
@@ -97,6 +100,7 @@ fun HeartScreen(state: HeartState?, live: LiveRing, today: LocalDate, zone: Zone
                 nowUtc: Long = System.currentTimeMillis() / 1000) {
     // the row of "More about this day" whose sheet is open
     var open by remember { mutableStateOf<String?>(null) }
+    var notWorn by remember { mutableStateOf(false) }
     val more = if (state != null) moreAboutBody(state, zone, nowUtc, actions) { open = null } else emptyList()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -107,6 +111,7 @@ fun HeartScreen(state: HeartState?, live: LiveRing, today: LocalDate, zone: Zone
             state != null && state.date < today, actions.previous, actions.next)
         if (state == null) return@Column
         DayCard(state, zone)
+        NotWornRow(state.notWorn.size) { notWorn = true }
         state.feel?.let { FeelCard(it, actions.setFeel, actions.resetTuning) }
         state.energy?.let { EnergyCard(it, zone, nowUtc) }
         if (state.date == today) MeasureCard(live, actions)
@@ -114,6 +119,7 @@ fun HeartScreen(state: HeartState?, live: LiveRing, today: LocalDate, zone: Zone
         MoreCard("More about this day", more, actions.trends) { open = it }
     }
     MoreSheet(more, open) { open = null }
+    if (notWorn && state != null) NotWornSheet(state, zone, nowUtc, actions) { notWorn = false }
 }
 
 /**
