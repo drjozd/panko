@@ -15,6 +15,15 @@
  * core/pk_flick finds flicks, snaps and shakes (06 03); steps, sleep motion, knocks and the stream still see 50 a
  * second. a0 32 flashes the green light. Dormant unless armed.
  * 1.216: a live reading with no finger waits for it (bc 03 / bc 04), cutoffs from the 1.215 tests.
+ * 1.217: bright light on the sensor no longer means "no finger" (pk_ppg.h): daylight through the ring's clear band
+ * had stopped every reading outdoors.
+ * 1.218: the light check judges only readings the wearer asks for; timed readings and rest windows run without it
+ * (it was still ending a worn ring's readings by the hundred).
+ * 1.219: the light check has no say over any heart-rate reading. The ring's own timed readings and rest windows
+ * always run (unless the chip is cold, as since 1.211), and a reading the wearer asks for is never refused, stopped
+ * or put on hold (it ends HR_LIVE_HOLD_MS after the last 14, pulse or not). The probes still run first, for the LED
+ * level and so that bc 05 can tally how the ring's own readings ended against what the probes said. No steps are
+ * counted on the charger.
  * 1.215: light-based wear check (pk_ppg.h): an infrared probe and each reading's calibration probe see whether a finger sends the LEDs'
  * light back and whether room light reaches the sensor. No finger: the green light goes out within a second, the
  * reading ends with 27 01/02/04 (28 03 for blood oxygen), and the ring counts as off until it moves. bc reads/tunes it.
@@ -51,7 +60,7 @@
 #include "pk_suota.h"
 #endif
 
-#define FW_VERSION 216             /* reported in 0c (stock reports 114, our patches 116-125) */
+#define FW_VERSION 219             /* reported in 0c (stock reports 114, our patches 116-125) */
 #define FW_BUILD 14                 /* reported in b0 */
 #define PROTO 1
 #define TICK_FAST 10               /* app timer, 10 ms units: 100 ms while streaming, measuring or sending history */
@@ -168,6 +177,13 @@ static uint16_t wear_cal __SECTION_ZERO("retention_mem_area0");    /* the last c
 static uint16_t wear_raw __SECTION_ZERO("retention_mem_area0");
 static uint16_t wear_offs __SECTION_ZERO("retention_mem_area0");   /* checks that found it off, since start-up */
 static uint16_t light_offs __SECTION_ZERO("retention_mem_area0");  /* 1.215: readings the light check ended, since start-up */
+/* 1.219: the ring's own readings since start-up, by how they ended against what the light check's probes said */
+#define WT_PULSE 0                 /* a pulse; the light check agreed */
+#define WT_PULSE_SAID_OFF 1        /* a pulse, though the light check said no finger: its false alarms */
+#define WT_NONE 2                  /* no pulse; the light check saw a finger */
+#define WT_NONE_IR 3               /* no pulse, and too little infrared came back */
+#define WT_NONE_GREEN 4            /* no pulse, and too little green came back */
+static uint16_t wear_tally[5] __SECTION_ZERO("retention_mem_area0");
 /* rest windows */
 static pk_log_t blocks_ __SECTION_ZERO("retention_mem_area0");
 static uint8_t blocks_ok __SECTION_ZERO("retention_mem_area0");
@@ -526,7 +542,7 @@ static void hr_begin(uint8_t mode)
     if (hr_mode == HR_NONE) {
         /* on the charger, or while a light shows, there is no reading (stock: the light request outranks it); nor
          * during a blood-oxygen reading (stock: that request outranks heart rate) */
-        if (!ppg_ok || light_on || ox_on || pk_charging() || !pk_ppg_start()) {
+        if (!ppg_ok || light_on || ox_on || pk_charging() || !pk_ppg_start(PK_WEAR_ADVISE)) {   /* 1.219: no reading is judged by the light check */
             if (mode == HR_LIVE) { uint8_t p[PKT] = {0x27}; send(p); }
             return;
         }
@@ -544,16 +560,28 @@ static void hr_begin(uint8_t mode)
     else if (hr_mode == HR_NONE) { hr_mode = mode; hr_until_ms = uptime_ms + (mode == HR_REST ? REST_WINDOW_MS : HR_AUTO_MAX_MS); }
 }
 
+/* 1.219: one of the ring's own readings ended (pulse: it found one). Its place in the tally. The light check has no
+ * say over these readings: the tally is there to show how often its probes are wrong on a worn ring. */
+static void wear_tally_add(bool pulse)
+{
+    uint8_t said = pk_ppg_wear_said();
+    uint8_t k = pulse ? (said ? WT_PULSE_SAID_OFF : WT_PULSE) : said == PK_OFF_IR ? WT_NONE_IR : said ? WT_NONE_GREEN : WT_NONE;
+    if (wear_tally[k] < 0xFFFF) wear_tally[k]++;
+}
+
 static void hr_end(void)
 {
     if (hr_mode == HR_NONE) return;
+    bool full = uptime_ms - hr_start_ms >= HR_AUTO_MIN_MS;  /* it ran long enough to have found a pulse */
     if (hr_mode == HR_REST) {                           /* a rest window: the hand lay still, the value on show stands */
         uint8_t bpm = pk_hr_bpm(&meas.hr);
         if (bpm) { minute_hr = bpm; minute_moving = 0; }
+        if (full && pk_ppg_running()) wear_tally_add(bpm != 0);
     } else {                                            /* a reading: judged as a whole (core/pk_hrq.h) */
         uint8_t grade, bpm = pk_hrq_result(&hrq, &grade);
         if (bpm) { minute_hr = bpm; minute_moving = grade == PK_HRQ_MOVING; }
         else if (pk_hrq_moved(&hrq)) minute_hr_ticks = 0;   /* no pulse found on a moving hand says nothing about wear */
+        if (hr_mode == HR_AUTO && full && pk_ppg_running()) wear_tally_add(bpm != 0);
     }
     uint8_t why = hr_hold ? hr_hold : pk_ppg_off_reason();   /* 1.215: no finger (PK_OFF_*), or 0 */
     if (hr_mode == HR_LIVE) { uint8_t p[PKT] = {0x27, why}; send(p); }   /* 1.215: 27 01/02/04 = not worn */
@@ -653,7 +681,7 @@ static void hr_tick(void)
         if (why && hr_mode == HR_LIVE && (int32_t)(uptime_ms - hr_until_ms) < 0 && !pk_charging() && !light_on) {
             if (!hr_hold) { hr_hold_b = (uint8_t)(why << 4); send_hold(3, why); }
             hr_hold_b++;                                /* ticks in the low bits (HOLD_LOOK_TICKS < 16) */
-            if ((hr_hold_b & 15u) >= HOLD_LOOK_TICKS) { hr_hold_b &= 0xF0u; if (!pk_ppg_start()) hr_end(); }
+            if ((hr_hold_b & 15u) >= HOLD_LOOK_TICKS) { hr_hold_b &= 0xF0u; if (!pk_ppg_start(PK_WEAR_JUDGE)) hr_end(); }
             return;
         }
         if (hr_mode == HR_REST) rest_window_end(false); else hr_end();
@@ -1063,6 +1091,7 @@ static void tick(void)
             }
             last_mag = mag; last_mag4 = mag4; have_last = 1;
             uint8_t k = pk_steps_feed(&stepper, m.x, m.y, m.z, 4);
+            if (charging) k = 0;                        /* 1.219: a ring on its charger takes no steps */
             if (k) {
                 if (k == 1 && hr_mode != HR_NONE) pk_hrq_step(&hrq, sample_n - step_n);
                 step_n = sample_n;
@@ -1342,7 +1371,10 @@ static void handle(const uint8_t *c, uint16_t len)
         if (len >= 15 && c[1] == 1)
             pk_ppg_wear_config(c[2] != 0, get32(c + 3), get32(c + 7), get32(c + 11));   /* 0 = the built-in default */
         pk_ppg_wear_get(&on, &rmin, &dmax, &irmin);
-        if (len >= 2 && (c[1] == 1 || c[1] == 2)) {             /* the thresholds */
+        if (len >= 2 && c[1] == 5) {                            /* 1.219: how the ring's own readings ended */
+            p[1] = 5; p[3] = pk_ppg_wear_said();
+            for (uint8_t i = 0; i < 5; i++) put16(p + 4 + 2 * i, wear_tally[i]);
+        } else if (len >= 2 && (c[1] == 1 || c[1] == 2)) {       /* the thresholds */
             p[1] = 1; p[2] = on;
             put32(p + 3, rmin); put32(p + 7, dmax); put32(p + 11, irmin);
         } else {                                                /* the state and the last reading's probe */
