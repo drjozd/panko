@@ -73,18 +73,62 @@ class HeartFilterTest {
         assertTrue(c.hidden.isEmpty())
     }
 
-    @Test fun theRingsOwnGradeComesFirst() {
-        val hr = every(List(20) { 70 })
+    @Test fun aMovingHandsReadingAloneIsHidden() {
+        val values = MutableList<Int?>(20) { 70 }
+        values[3] = 96
         val quality = mapOf(
-            minute(3) to HeartFilter.quality(0x02, 140),   // read on a moving hand
+            minute(3) to HeartFilter.quality(0x02, 140),   // read on a moving hand, nothing near its value
             minute(4) to HeartFilter.quality(0x00, 140),   // movement in the minute, but the reading itself was still
             minute(5) to HeartFilter.quality(0x00, 0),
+            minute(9) to HeartFilter.quality(0x02, 90),    // read on a moving hand, and the readings around it agree
         )
-        val c = HeartFilter.clean(hr, emptyMap(), quality)
+        val c = HeartFilter.clean(every(values), emptyMap(), quality)
         assertEquals(mapOf(minute(3) to HeartFilter.Reason.MOVING), c.hidden)
         assertEquals(HeartFilter.QUALITY_MOVING or 140, HeartFilter.quality(0x02, 140))
         assertEquals(37, HeartFilter.quality(0x00, 37))
         assertEquals(0, HeartFilter.quality(0, 0))
+    }
+
+    @Test fun aClimbReadOnAMovingHandShows() {
+        // a trail: every reading from minute 10 to 39 is graded moving, some minutes have none, and the steps are too
+        // few or too uneven for the walking rule (rough ground). The heart rate climbs to the 130s and stays there.
+        val values = MutableList<Int?>(60) { 72 + it % 3 }
+        val climb = listOf(88, 97, null, 109, 116, null, 124, 129, 131, null, 134, 133, 136, null, null, 135, 138, 137, null, 134,
+            131, null, 126, 119, null, 111, 104, 96, null, 88)
+        for ((i, v) in climb.withIndex()) values[10 + i] = v
+        val quality = (10..39).associate { minute(it) to HeartFilter.quality(0x02, 120) }
+        val c = HeartFilter.clean(every(values), emptyMap(), quality)
+        // the climb and the time at the top show; a few readings on the steepest part of the way up and down, where
+        // the heart rate changed by ten beats from one minute to the next, have nothing near enough to stand by them
+        val every = every(values)
+        assertTrue("hidden: ${c.hidden}", c.hidden.all { (t, why) -> why == HeartFilter.Reason.MOVING && every.getValue(t) < 100 })
+        assertTrue("hidden: ${c.hidden}", c.hidden.size <= 3)
+        assertEquals(138, c.shown.maxOf { it.second })
+        assertEquals(15, c.shown.count { it.second >= 110 })
+    }
+
+    @Test fun movingReadingsThatDisagreeAreHidden() {
+        // a hand at work: the ring's moving readings jump about and no two others stand by any of them
+        val values = MutableList<Int?>(40) { null }
+        for (i in 0 until 10) values[i] = 70
+        val jumps = listOf(112, null, 141, null, 93, null, 167, null, 124, null)
+        for ((i, v) in jumps.withIndex()) values[12 + i] = v
+        val quality = (12..21).associate { minute(it) to HeartFilter.quality(0x02, 200) }
+        val c = HeartFilter.clean(every(values), emptyMap(), quality)
+        assertEquals(5, c.hidden.size)
+        assertTrue(c.hidden.values.all { it == HeartFilter.Reason.MOVING })
+        assertEquals(70, c.shown.maxOf { it.second })
+    }
+
+    @Test fun onAWalkTheStepRateStillWinsOverAgreement() {
+        // five moving readings in a row that agree with each other, on one and a half times the step rate
+        val steps = (10..14).associate { minute(it) to 108 }
+        val values = MutableList<Int?>(30) { 72 }
+        for (i in 10..14) values[i] = 160 + i % 3
+        val quality = (10..14).associate { minute(it) to HeartFilter.quality(0x02, 200) }
+        val c = HeartFilter.clean(every(values), steps, quality)
+        assertEquals(5, c.hidden.size)
+        assertTrue(c.hidden.values.all { it == HeartFilter.Reason.RHYTHM })
     }
 
     @Test fun gradeBytesOfAHeartRatePacket() {
