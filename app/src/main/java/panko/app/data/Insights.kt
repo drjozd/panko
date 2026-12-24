@@ -541,7 +541,8 @@ class Insights(
             bodySignals(date), calm.first, calm.second, CardioFitness.assess(date, summaries(date, 57), settings.age),
             energy = if (date == today) energy() else null, hrvStatus = hrvStatus(date),
             nightDip = panko.core.NightDip.trend(date, (0L until 30L).mapNotNull { nightDip(date.minusDays(it)) }), yours = yourReadings(),
-            feel = if (date == today) try { feelState() } catch (_: Exception) { null } else null)
+            feel = if (date == today) try { feelState() } catch (_: Exception) { null } else null,
+            notWorn = try { store.notWorn(from, to) } catch (_: Exception) { emptyList() })
     }
 
     /**

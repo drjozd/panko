@@ -17,6 +17,7 @@ import java.time.LocalDate
  *  daily    the ring's own day totals (steps, metres, kcal)
  *  tag      things you noted about a day ("coffee", "late workout")
  *  manual   readings you took with another device and typed in, with their context ([ManualReading])
+ *  not_worn    stretches you marked as "ring not worn" ([NotWorn]); their readings are left out, not deleted
  *  night_edit  your corrections to a night's times ([panko.core.NightEdits]), one row per change
  *  log      human-readable event log
  */
@@ -25,7 +26,7 @@ class Db(ctx: Context, name: String = NAME, private val historyComplete: () -> L
         const val NAME = "panko.db"
         /** The simulated ring writes here, so trying demo mode never mixes made-up data into yours. */
         const val DEMO_NAME = "panko-demo.db"
-        const val VERSION = 4
+        const val VERSION = 5
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -39,12 +40,34 @@ class Db(ctx: Context, name: String = NAME, private val historyComplete: () -> L
         createTags(db)
         createManual(db)
         createNightEdits(db)
+        createNotWorn(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createTags(db)
         if (oldVersion < 3) createManual(db)
         if (oldVersion < 4) createNightEdits(db)
+        if (oldVersion < 5) createNotWorn(db)
+    }
+
+    private fun createNotWorn(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE not_worn (id INTEGER PRIMARY KEY AUTOINCREMENT, a INTEGER NOT NULL, b INTEGER NOT NULL, t INTEGER NOT NULL)")
+    }
+
+    /** Marks [n] as not worn. Returns its id. */
+    fun addNotWorn(n: NotWorn, madeUtc: Long): Long = writableDatabase.insert("not_worn", null, ContentValues().apply {
+        put("a", n.fromUtc); put("b", n.toUtc); put("t", madeUtc)
+    })
+
+    /** Takes a "not worn" mark away again: the readings of that stretch are back. */
+    fun removeNotWorn(id: Long) { writableDatabase.delete("not_worn", "id=?", arrayOf(id.toString())) }
+
+    override fun notWorn(fromUtc: Long, toUtc: Long): List<NotWorn> {
+        val out = ArrayList<NotWorn>()
+        readableDatabase.rawQuery("SELECT id, a, b FROM not_worn WHERE b > ? AND a < ? ORDER BY a, id", arrayOf(fromUtc.toString(), toUtc.toString())).use { c ->
+            while (c.moveToNext()) out += NotWorn(c.getLong(1), c.getLong(2), c.getLong(0))
+        }
+        return out
     }
 
     private fun createNightEdits(db: SQLiteDatabase) {
@@ -204,7 +227,7 @@ class Db(ctx: Context, name: String = NAME, private val historyComplete: () -> L
         val db = writableDatabase
         db.beginTransaction()
         try {
-            for (t in listOf("raw", "minute", "reading", "daily", "tag", "manual", "night_edit", "log")) db.delete(t, null, null)
+            for (t in listOf("raw", "minute", "reading", "daily", "tag", "manual", "night_edit", "not_worn", "log")) db.delete(t, null, null)
             MotionStore.create(db); db.delete(MotionStore.TABLE, null, null)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -288,7 +311,7 @@ class Db(ctx: Context, name: String = NAME, private val historyComplete: () -> L
     }
 
     fun count(table: String): Long {
-        require(table in setOf("raw", "minute", "reading", "daily", "tag", "manual", "night_edit", "log"))
+        require(table in setOf("raw", "minute", "reading", "daily", "tag", "manual", "night_edit", "not_worn", "log"))
         return readableDatabase.rawQuery("SELECT COUNT(*) FROM $table", null).use { c -> if (c.moveToFirst()) c.getLong(0) else 0 }
     }
 }
