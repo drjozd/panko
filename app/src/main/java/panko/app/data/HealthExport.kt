@@ -12,8 +12,8 @@ import java.time.ZoneId
  * JVM like the rest of the analysis.
  *
  * Everything reads through [WornStore], so heart rate, rest windows and sleep from when the ring lay off the finger
- * (chip under 30 °C) never leave the phone; heart rates go through [HeartFilter] (a moving hand's readings and lone
- * spikes stay out), exactly as the screens show them. Each item has a stable [Item.key]: writing it again replaces
+ * (chip under 30 °C) never leave the phone; heart rates go through [HeartFilter] (lone spikes and a moving hand's
+ * readings that nothing stands by stay out), exactly as the screens show them. Each item has a stable [Item.key]: writing it again replaces
  * the earlier copy instead of adding a second one.
  */
 object HealthExport {
