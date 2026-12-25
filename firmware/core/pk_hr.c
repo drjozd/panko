@@ -103,6 +103,7 @@ int pk_hr_feed(pk_hr_t *h, int32_t sample)
 uint8_t pk_hr_bpm(const pk_hr_t *h)
 {
     if (h->n < PK_HR_MIN_INTERVALS || !h->periodic) return 0;
+    if (h->beats.level < PK_HR_MIN_LEVEL) return 0;   /* too small to be blood (pk_hr.h) */
     uint32_t med = median_interval(h);
     /* a pulse is regular: two thirds of the intervals lie within a fifth of the median */
     uint8_t near = 0;

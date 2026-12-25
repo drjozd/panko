@@ -31,6 +31,18 @@ without guessing from the version number.
 | `bc` / `bc 02` / `bc 01 on green_min(u32) dark_max(u32) ir_min(u32)` (1.215) | light wear check: state / thresholds / turn it on (1) or off (0) and set the thresholds (0 = built-in: green 25000, dark 320000 (268000 up to 1.216), infrared 22000; back to these on restart) | state: `bc 00 on off_finger hold_reason current_reason readings_ended(u16 @6) ir_back(u32 @8) green_back(u32 @12) dark(u32 @16)` (the last heart-rate reading's probe); thresholds (`bc 01`/`bc 02`): `bc 01 on green_min(u32 @3) dark_max(u32 @7) ir_min(u32 @11)`; unasked: `bc 03 reason` a live reading on hold (no finger, light off), `bc 04` the finger is back and it carries on |
 
 ## Light wear check (1.215)
+**Heartbeat proof (1.221).** A heart rate is only given while the pulse signal is big enough to be blood: the beat
+detector's measure of a beat's size (`level`) must be 350 or more (`PK_HR_MIN_LEVEL`, core/pk_hr.h). Measured 15 Dec:
+off the finger the signal swings 73-272 counts (desk, fabric, box, torch), on a warm finger 921-1088. This applies to
+every reading: timed, rest windows, and those asked for with `14` (which then report no value). It does not decide
+whether the ring is worn and does not stop the light; it keeps made-up numbers out. Not yet measured: a cold finger.
+
+**Still and cold = off (1.220).** The chip-temperature wear check of 1.211 (under 30 °C = off the finger) is now
+only made once the ring has lain still (no steps, movement count up to 5) for 10 minutes, then every 5 minutes while
+it stays still. A moving ring is worn whatever its temperature: a hand out walking often reads under 30 °C. Asleep a
+worn ring lies still for hours but stays warm, so both conditions are needed. After the ring comes off, timed readings
+go on for 10 minutes or until the chip has cooled, whichever is later.
+
 **The light check and the ring's own readings (1.219).** Up to 1.217 one failed probe ended any reading, and on a
 worn ring that was 326 readings in 18 hours (24 Dec). Now:
 - A reading the wearer asks for (`14`) is never refused, stopped or put on hold by the light check (the wearer
