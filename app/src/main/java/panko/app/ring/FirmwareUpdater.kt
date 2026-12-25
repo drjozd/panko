@@ -85,6 +85,16 @@ class FirmwareUpdater(
          * nothing: the ring installs nothing until the reboot command.
          */
         private const val END_TIMEOUT_MS = 45_000L
+        /** A link interval, in units of 1.25 ms, at or above which the ring's check is safe (40 ms). */
+        private const val SLOW_INTERVAL = 32
+        /** After the link has slowed: how long before the end command, so the ring has caught up with anything queued. */
+        private const val SLOW_SETTLE_MS = 2_000L
+        /** A request to slow the link can be ignored: ask again this often until it has. */
+        private const val SLOW_ASK_EVERY_MS = 3_000L
+        /** On a phone that never reports link settings, wait this long after asking and carry on. */
+        private const val SLOW_BLIND_MS = 3_000L
+        /** If the link still reports fast after this long, send anyway: a failed check starts over on the normal link. */
+        private const val SLOW_GIVE_UP_MS = 12_000L
         /** The first block also erases the staging area, which takes the ring a moment. */
         private const val STATUS_TIMEOUT_MS = 20_000L
         private const val RECENT = 6
@@ -116,6 +126,9 @@ class FirmwareUpdater(
     private var endSentAt = 0L
     private var endAcked = false
     private var sends = 0
+    private var slowed = false
+    /** The link's interval as the phone last reported it, in units of 1.25 ms; 0 until it reports one. */
+    private var linkInterval = 0
 
     val active: Boolean get() = !ended
 
@@ -124,7 +137,7 @@ class FirmwareUpdater(
         ended = false
         this.address = address; this.image = image
         run = SuotaRun(Suota.plan(image))
-        tries = 0; recent.clear(); history.clear(); lastSampleBytes = 0; smoothed = 0f; endSentAt = 0; endAcked = false; sends = 1
+        tries = 0; recent.clear(); history.clear(); lastSampleBytes = 0; smoothed = 0f; endSentAt = 0; endAcked = false; sends = 1; slowed = false
         val r = run!!
         publish { it.copy(phase = FirmwareUpdate.Phase.CONNECTING, to = image.label, totalBytes = r.totalBytes, totalPackets = r.totalPackets,
             sentBytes = 0, sentPackets = 0, speed = 0f, speedHistory = emptyList(), recent = emptyList(),
@@ -172,7 +185,9 @@ class FirmwareUpdater(
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) = handler.post {
             if (g != gatt || ended) return@post
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                linkInterval = 0
+                // the fast link for the first try only: a transfer that failed at the ring's check goes again on the normal one
+                if (sends <= 1) g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                 handler.postDelayed({ if (g == gatt) g.discoverServices() }, 300)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 when {
@@ -205,6 +220,15 @@ class FirmwareUpdater(
             ++token
         }.let {}
 
+        /**
+         * Android calls this with the link's settings whenever they change. It is not in the public SDK, so it can't
+         * be marked as an override; the system finds it by name, which is why it must be kept as it is.
+         */
+        @Suppress("unused") @androidx.annotation.Keep
+        fun onConnectionUpdated(g: BluetoothGatt, interval: Int, latency: Int, timeout: Int, status: Int) {
+            handler.post { if (g == gatt && !ended && status == BluetoothGatt.GATT_SUCCESS) linkInterval = interval }
+        }
+
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) = handler.post {
             if (g != gatt || ended) return@post
             if (status != BluetoothGatt.GATT_SUCCESS) { fail("Couldn't listen to the ring's update service (status $status)."); return@post }
@@ -217,7 +241,14 @@ class FirmwareUpdater(
             ++token
             if (endSentAt != 0L && run?.rebootSent == false && c.uuid == MEM_DEV && !endAcked) {
                 endAcked = true
-                log("Firmware update: the ring acknowledged the end command after ${SystemClock.elapsedRealtime() - endSentAt} ms (status $status)")
+                val ms = SystemClock.elapsedRealtime() - endSentAt
+                if (status == BluetoothGatt.GATT_SUCCESS) log("Firmware update: the ring acknowledged the end command after $ms ms")
+                else {
+                    // the phone gave up on the write: the link went while the ring was checking (133 and 147 are link losses)
+                    log("Firmware update: the end command got no answer, the phone reported status $status after $ms ms")
+                    sendAgain("The link to the ring dropped while the ring was checking the file")
+                    return@post
+                }
             }
             run?.written(status == BluetoothGatt.GATT_SUCCESS)
             step()
@@ -274,6 +305,7 @@ class FirmwareUpdater(
     private fun write(s: Suota.Step.Write) {
         val g = gatt ?: return
         val c = chars[s.char] ?: return
+        if (!slowed && s.char == Suota.Target.MEM_DEV && s.value.contentEquals(END)) { slowThenEnd(g, s); return }
         val type = if (s.noResponse) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         val ok = try {
             if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, s.value, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS
@@ -305,6 +337,46 @@ class FirmwareUpdater(
         } }, if (isEnd) END_TIMEOUT_MS else WRITE_TIMEOUT_MS)
     }
 
+    /**
+     * The ring stops serving Bluetooth for about a second while it checks the file. On the fast link used for sending,
+     * the radio events that pile up in that second use up the ring's Bluetooth memory and restart it (measured: every
+     * time at 15 ms, never at 43.75 ms or slower). So before the end command: ask for the slow link, wait until the
+     * phone reports the link really slowed (a request can be ignored), let it settle, and only then send.
+     */
+    private fun slowThenEnd(g: BluetoothGatt, s: Suota.Step.Write) {
+        slowed = true
+        publish { it.copy(phase = FirmwareUpdate.Phase.CHECKING, message = "Getting the ring ready to check the image") }
+        log("Firmware update: everything sent; slowing the link before the ring's check (interval now ${intervalText()})")
+        val t = ++token
+        val began = SystemClock.elapsedRealtime()
+        var asked = 0L
+        fun send(why: String) {
+            log("Firmware update: $why (interval ${intervalText()}); sending the end command")
+            handler.postDelayed({ if (t == token && !ended && g == gatt) write(s) }, SLOW_SETTLE_MS)
+        }
+        fun poll() {
+            if (t != token || ended || g != gatt) return
+            val now = SystemClock.elapsedRealtime()
+            val waited = now - began
+            when {
+                linkInterval >= SLOW_INTERVAL -> send("the link slowed after $waited ms")
+                // this phone never reports its link settings: a fixed wait is the best there is
+                linkInterval == 0 && waited >= SLOW_BLIND_MS -> send("the phone doesn't report the link's speed, waited $waited ms")
+                waited >= SLOW_GIVE_UP_MS -> send("the link didn't slow in $waited ms")
+                else -> {
+                    if (asked == 0L || now - asked >= SLOW_ASK_EVERY_MS) {
+                        asked = now
+                        try { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER) } catch (_: SecurityException) {}
+                    }
+                    handler.postDelayed({ poll() }, 250)
+                }
+            }
+        }
+        poll()
+    }
+
+    private fun intervalText(): String = if (linkInterval == 0) "not reported" else "%.2f ms".format(java.util.Locale.US, linkInterval * 1.25)
+
     /** Every byte went out and the ring hasn't been told to install: the ring is checking, or about to. */
     private fun atCheck(): Boolean = run?.let { it.totalBytes > 0 && it.sentBytes == it.totalBytes && !it.rebootSent } == true
 
@@ -320,7 +392,7 @@ class FirmwareUpdater(
         sends++
         log("Firmware update: $why; sending again (attempt $sends of $SEND_TRIES)")
         abortOnRing()
-        waiting = false; ++token; busyRetries = 0; endSentAt = 0; endAcked = false
+        waiting = false; ++token; busyRetries = 0; endSentAt = 0; endAcked = false; slowed = false
         val g = gatt
         gatt = null; chars = emptyMap()
         if (g != null) handler.postDelayed({ try { g.disconnect(); g.close() } catch (_: Exception) {} }, 300)
