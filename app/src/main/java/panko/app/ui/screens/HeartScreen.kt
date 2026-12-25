@@ -35,6 +35,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -159,6 +161,10 @@ internal fun moreAboutBody(s: HeartState, zone: ZoneId, nowUtc: Long, actions: H
 @Composable
 private fun DayCard(s: HeartState, zone: ZoneId) {
     val c = Panko.colors
+    // the reading under the finger while the chart is being explored; it lingers a moment after the finger lifts
+    var picked by remember(s.dayStartUtc) { mutableStateOf<Pair<Long, Int>?>(null) }
+    var touching by remember { mutableStateOf(false) }
+    LaunchedEffect(touching, picked) { if (!touching && picked != null) { delay(3_000); picked = null } }
     PankoCard {
         CardTitle("Heart rate")
         Row(verticalAlignment = Alignment.Bottom) {
@@ -171,7 +177,10 @@ private fun DayCard(s: HeartState, zone: ZoneId) {
             }
             Column(horizontalAlignment = Alignment.End) {
                 // the latest reading, which Today leads with, so the two screens connect
-                (s.minutes + s.spots).maxByOrNull { it.first }?.let { (t, bpm) ->
+                picked?.let { p ->
+                    Text("${p.second} bpm", style = Panko.type.label, color = c.heart)
+                    Text("at ${Format.time(p.first, zone)}" + if (p in s.spots) " · spot check" else "", style = Panko.type.caption, color = c.textMuted)
+                } ?: (s.minutes + s.spots).maxByOrNull { it.first }?.let { (t, bpm) ->
                     Text("Latest $bpm bpm", style = Panko.type.label, color = c.text)
                     Text("at ${Format.time(t, zone)} · ${s.minutes.size + s.spots.size} readings", style = Panko.type.caption, color = c.textMuted)
                 } ?: Text("No readings", style = Panko.type.caption, color = c.textMuted)
@@ -183,7 +192,8 @@ private fun DayCard(s: HeartState, zone: ZoneId) {
                 Text("No heart rate recorded this day.", style = Panko.type.body, color = c.textMuted)
             }
         } else {
-            HeartDayChart(s.dayStartUtc, s.minutes, s.spots, restingBand = s.restingRange)
+            HeartDayChart(s.dayStartUtc, s.minutes, s.spots, restingBand = s.restingRange, selected = picked,
+                onExplore = { picked = it; touching = true }, onExploreEnd = { touching = false })
             Row(Modifier.padding(top = Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.l)) {
                 if (s.spots.isNotEmpty()) LegendDot(c.heart, "Spot checks", hollow = true)
                 if (s.restingRange != null) LegendDot(c.ready.copy(alpha = 0.5f), "Your usual resting")
