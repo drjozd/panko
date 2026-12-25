@@ -399,7 +399,7 @@ private fun PankoContent(vm: MainViewModel) {
                     version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() })
                 Page.FIRMWARE -> FirmwareScreen(firmware, FirmwareActions(
                     cancel = vm::cancelFirmwareUpdate,
-                    retry = lastFirmware?.let { img -> { vm.updateFirmware(img, untestedOk()) } },
+                    retry = (lastFirmware ?: firmwareAvailable)?.let { img -> { lastFirmware = img; vm.updateFirmware(img, untestedOk()) } },
                     pickAnother = ::pickFirmware,
                     done = { vm.dismissFirmwareUpdate(); page = Page.RING },
                     back = { page = Page.RING },

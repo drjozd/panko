@@ -233,6 +233,15 @@ class ScreensTest(private val variant: String) {
             26_500, 39_841, 1_330, 1_993, 2_740f, speed, recent, 0, 22_000, "Sending 1.211"), panko.app.ui.screens.FirmwareActions())
     }
 
+    /** Every byte sent, the ring checking the file: the page says what is happening during the wait. */
+    @Test fun firmwareChecking() = shot("firmware-checking", Tab.TODAY, nav = false) {
+        val speed = List(55) { i -> 3_900f + 500f * kotlin.math.sin(i / 5.0).toFloat() } + listOf(2_000f, 600f, 100f, 0f, 0f, 0f)
+        val recent = List(5) { k -> val n = 2336 + k; panko.app.ring.FirmwareUpdate.Packet(n, (n - 1) * 20, List(20) { "ff" }.joinToString(" ")) } +
+            panko.app.ring.FirmwareUpdate.Packet(2341, 46_800, "00")
+        panko.app.ui.screens.FirmwareScreen(panko.app.ring.FirmwareUpdate(panko.app.ring.FirmwareUpdate.Phase.CHECKING, "1.219", "1.221",
+            46_801, 46_801, 2_341, 2_341, 0f, speed, recent, 0, 14_000, "The ring is checking the image"), panko.app.ui.screens.FirmwareActions())
+    }
+
     @Test fun firmwareFailed() = shot("firmware-failed", Tab.TODAY, nav = false) {
         panko.app.ui.screens.FirmwareScreen(panko.app.ring.FirmwareUpdate(panko.app.ring.FirmwareUpdate.Phase.FAILED, "1.209", "1.211",
             9_600, 39_841, 480, 1_993, 0f, List(40) { 2400f }, emptyList(), 0, 9_000,
