@@ -64,7 +64,7 @@
 #include "pk_suota.h"
 #endif
 
-#define FW_VERSION 221             /* reported in 0c (stock reports 114, our patches 116-125) */
+#define FW_VERSION 222             /* reported in 0c (stock reports 114, our patches 116-125) */
 #define FW_BUILD 14                 /* reported in b0 */
 #define PROTO 1
 #define TICK_FAST 10               /* app timer, 10 ms units: 100 ms while streaming, measuring or sending history */
@@ -184,6 +184,12 @@ static uint8_t off_finger __SECTION_ZERO("retention_mem_area0");   /* the last c
 static uint16_t wear_cal __SECTION_ZERO("retention_mem_area0");    /* the last check's chip reading (a0 11 format) */
 static uint16_t wear_raw __SECTION_ZERO("retention_mem_area0");
 static uint16_t wear_offs __SECTION_ZERO("retention_mem_area0");   /* checks that found it off, since start-up */
+/* Flat and still = off (1.222). On a finger the hole never stands upright for long: only a ring laid on a table
+ * does that. The hole runs along x. Flat = x within 12 degrees of straight up or down (tan^2 12 = 1/22); two still
+ * minutes in a row that end flat and the ring counts as off, whatever its temperature, until it moves. */
+#define FLAT_OFF_MIN 2
+static uint8_t flat_now __SECTION_ZERO("retention_mem_area0");     /* the latest accelerometer reading lies flat */
+static uint8_t flat_min __SECTION_ZERO("retention_mem_area0");     /* still minutes in a row that ended flat */
 static uint16_t light_offs __SECTION_ZERO("retention_mem_area0");  /* 1.215: readings the light check ended, since start-up */
 /* 1.219: the ring's own readings since start-up, by how they ended against what the light check's probes said */
 #define WT_PULSE 0                 /* a pulse; the light check agreed */
@@ -494,7 +500,12 @@ static void minute_roll(void)
     if (cur_minute) {
         bool still = motion_acc <= STILL_MOTION * 16u + 15u && !minute_steps && !charging;
         still_min = (uint8_t)(!still ? 0 : still_min < 255 ? still_min + 1 : 255);
+        flat_min = (uint8_t)(!still || !flat_now ? 0 : flat_min < 255 ? flat_min + 1 : 255);
         if (!still) { rest_fails = 0; off_finger = 0; } /* it moved: perhaps it is on a finger again */
+        else if (flat_min >= FLAT_OFF_MIN) {            /* flat on a table: off, and no need to ask the chip */
+            if (!off_finger && wear_offs < 0xFFFF) wear_offs++;
+            off_finger = 1;
+        }
         else if (still_min >= WEAR_GATE_MIN && still_min % 5 == 0 && hr_mode == HR_NONE && !ox_on) wear_check();
     }
     cur_minute = minute;
@@ -547,6 +558,7 @@ static void hr_begin(uint8_t mode)
 {
     if (mode == HR_LIVE && rest_ox) ox_end();           /* the wearer's reading comes before a window's oxygen check */
     /* still and cold: off the finger, nothing to measure (1.220: a moving ring is worn, whatever its temperature) */
+    if (hr_mode == HR_NONE && mode != HR_LIVE && flat_min >= FLAT_OFF_MIN) return;      /* flat on a table */
     if (hr_mode == HR_NONE && mode != HR_LIVE && still_min >= WEAR_GATE_MIN && wear_check()) return;
     if (hr_mode == HR_NONE) {
         /* on the charger, or while a light shows, there is no reading (stock: the light request outranks it); nor
@@ -1084,6 +1096,7 @@ static void tick(void)
             }
             int32_t ax = m.x >> 4, ay = m.y >> 4, az = m.z >> 4;
             int32_t mag = (int32_t)pk_isqrt((uint32_t)(ax * ax + ay * ay + az * az));
+            flat_now = (ay * ay + az * az) * 22 <= ax * ax && iabs(ax) >= 192;   /* 192 = 3/4 g: not in free fall */
             int32_t mag4 = kmag >= 0 ? kmag : mag4_of(&m);
             sample_n++;
             if (have_last) {

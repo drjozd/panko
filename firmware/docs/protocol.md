@@ -37,6 +37,12 @@ off the finger the signal swings 73-272 counts (desk, fabric, box, torch), on a 
 every reading: timed, rest windows, and those asked for with `14` (which then report no value). It does not decide
 whether the ring is worn and does not stop the light; it keeps made-up numbers out. Not yet measured: a cold finger.
 
+**Flat and still = off (1.222).** The hole of the ring runs along the accelerometer's x axis. A ring laid on a table
+has x within 12 degrees of straight up or down; on a finger that pose is close to impossible to hold. Two still minutes
+in a row that end flat and the ring counts as off (`b7` byte 1), whatever the chip's temperature, until it moves. No
+timed reading starts while it lies so; a reading the wearer asks for (`14`) still does. This comes on top of still and
+cold, which goes on catching a ring that lies on its side.
+
 **Still and cold = off (1.220).** The chip-temperature wear check of 1.211 (under 30 °C = off the finger) is now
 only made once the ring has lain still (no steps, movement count up to 5) for 10 minutes, then every 5 minutes while
 it stays still. A moving ring is worn whatever its temperature: a hand out walking often reads under 30 °C. Asleep a
