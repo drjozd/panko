@@ -217,6 +217,7 @@ private fun PankoContent(vm: MainViewModel) {
     fun pickFirmware() = firmwareLauncher.launch(arrayOf("application/octet-stream", "*/*"))
     // "ring update found": look whenever the ring (re)connects, reports its version, or Panko comes back to the front
     val firmwareOffer by vm.firmwareOffer.collectAsStateWithLifecycle()
+    val firmwareAvailable by vm.firmwareAvailable.collectAsStateWithLifecycle()
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(live.connected, live.firmware, firmware.running) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { vm.checkFirmwareOffer() }
@@ -292,6 +293,7 @@ private fun PankoContent(vm: MainViewModel) {
                 else -> pickFirmware()
             }
         },
+        installRingUpdate = { if (firmware.running) page = Page.FIRMWARE else firmwareAvailable?.let { dialog = Dialog.ConfirmFirmware(it) } },
         openSettings = { page = Page.SETTINGS },
         replayWelcome = { page = null; prefs.introSeen = false; prefs.setupDone = false },
         openRing = { ringFromSettings = true; page = Page.RING },
@@ -352,7 +354,7 @@ private fun PankoContent(vm: MainViewModel) {
                 Page.RING -> {
                     val backgroundAllowed = ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) == true
                     RingScreen(settings, live, nowUtc, backgroundAllowed, ringActions.copy(back = { page = if (ringFromSettings) Page.SETTINGS else null }),
-                        battery = screens.heart?.battery)
+                        battery = screens.heart?.battery, ringUpdate = firmwareAvailable?.label)
                 }
                 Page.CALIBRATION -> {
                     DisposableEffect(Unit) {
