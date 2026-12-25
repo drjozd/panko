@@ -7,6 +7,12 @@ plugins {
 
 val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
 
+val robolectricAndroid by configurations.creating
+val robolectricJars by tasks.registering(Copy::class) {
+    from(robolectricAndroid)
+    into(layout.buildDirectory.dir("robolectric-jars"))
+}
+
 android {
     namespace = "panko.app"
     // Android 16 (API 36); raise both about once a year to keep current Android behaviour
@@ -69,11 +75,15 @@ android {
     lint { abortOnError = false; checkReleaseBuilds = false; textReport = true }
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        // offline machines point Robolectric at a local copy of its Android jars (-Probolectric.deps=<dir>)
+        // Robolectric runs the database tests on a jar of real Android. Left alone it downloads that jar from Maven
+        // Central while the tests run, with no retry and no cache, so a busy Maven Central fails the build. Gradle
+        // fetches it instead (see robolectricAndroid below), where it is cached like every other dependency.
+        // Offline machines can still point at their own copy with -Probolectric.deps=<dir>.
         unitTests.all { t ->
-            (project.findProperty("robolectric.deps") as String?)?.let {
-                t.systemProperty("robolectric.offline", "true"); t.systemProperty("robolectric.dependency.dir", it)
-            }
+            val own = project.findProperty("robolectric.deps") as String?
+            if (own == null) t.dependsOn(robolectricJars)
+            t.systemProperty("robolectric.offline", "true")
+            t.systemProperty("robolectric.dependency.dir", own ?: robolectricJars.get().destinationDir.path)
         }
     }
 }
@@ -96,5 +106,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // the database and backups run on Android's real SQLite in JVM tests
     testImplementation("org.robolectric:robolectric:4.12.2")
+    // Android 14 as Robolectric 4.12 wants it (the tests say @Config(sdk = [34])); change it together with either
+    robolectricAndroid("org.robolectric:android-all-instrumented:14-robolectric-10818077-i6") { isTransitive = false }
     testImplementation("androidx.test:core:1.5.0")
 }
