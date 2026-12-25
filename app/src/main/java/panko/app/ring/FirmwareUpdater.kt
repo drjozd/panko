@@ -89,6 +89,13 @@ class FirmwareUpdater(
         private const val STATUS_TIMEOUT_MS = 20_000L
         private const val RECENT = 6
         private val END = byteArrayOf(0, 0, 0, 0xFE.toByte())
+        /**
+         * Whole transfers before giving up, when the ring goes quiet at its check. The ring does nothing else for about
+         * a second while it checks the image, and on some phones the Bluetooth link doesn't survive that: seen on rings
+         * running 1.219, where a second or third go got through. Sending again is safe, nothing is installed before
+         * the reboot command.
+         */
+        private const val SEND_TRIES = 3
     }
 
     private var gatt: BluetoothGatt? = null
@@ -108,6 +115,7 @@ class FirmwareUpdater(
     /** When the end command went out, to log how long the ring's check took (0: not sent). */
     private var endSentAt = 0L
     private var endAcked = false
+    private var sends = 0
 
     val active: Boolean get() = !ended
 
@@ -116,7 +124,7 @@ class FirmwareUpdater(
         ended = false
         this.address = address; this.image = image
         run = SuotaRun(Suota.plan(image))
-        tries = 0; recent.clear(); history.clear(); lastSampleBytes = 0; smoothed = 0f; endSentAt = 0; endAcked = false
+        tries = 0; recent.clear(); history.clear(); lastSampleBytes = 0; smoothed = 0f; endSentAt = 0; endAcked = false; sends = 1
         val r = run!!
         publish { it.copy(phase = FirmwareUpdate.Phase.CONNECTING, to = image.label, totalBytes = r.totalBytes, totalPackets = r.totalPackets,
             sentBytes = 0, sentPackets = 0, speed = 0f, speedHistory = emptyList(), recent = emptyList(),
@@ -170,6 +178,7 @@ class FirmwareUpdater(
                 when {
                     run?.rebootSent == true -> finish(true, FirmwareUpdate.Phase.RESTARTING, "The ring is installing ${image?.label} and restarting")
                     chars.isEmpty() -> retryConnect("The link dropped while connecting (status $status)")
+                    atCheck() -> sendAgain("The link to the ring dropped while the ring was checking the file")
                     else -> fail("The link to the ring dropped. Nothing was installed: the ring keeps the firmware it had.")
                 }
             }
@@ -247,7 +256,10 @@ class FirmwareUpdater(
                 if (n.step.status == Suota.ST_OK && r.sentBytes == r.totalBytes)
                     publish { it.copy(phase = FirmwareUpdate.Phase.CHECKING, message = "The ring is checking the image") }
                 val t = ++token
-                handler.postDelayed({ if (t == token && waiting && !ended) fail("The ring stopped answering (waiting to ${n.step.what}). Nothing was installed.") }, STATUS_TIMEOUT_MS)
+                handler.postDelayed({ if (t == token && waiting && !ended) {
+                    if (atCheck()) sendAgain("The ring didn't say whether the file passed its check")
+                    else fail("The ring stopped answering (waiting to ${n.step.what}). Nothing was installed.")
+                } }, STATUS_TIMEOUT_MS)
             }
             // the reboot command went out; the ring drops the link to install, which ends this through the callback
             SuotaRun.Next.Done -> {
@@ -288,9 +300,36 @@ class FirmwareUpdater(
         handler.postDelayed({ if (t == token && !ended) {
             if (run?.let { it.totalBytes == it.sentBytes } == true && s.value.contentEquals(byteArrayOf(0, 0, 0, 0xFD.toByte()))) {
                 run?.written(true); step()           // the reboot write's answer can be lost as the ring drops the link
-            } else if (isEnd) fail("The ring didn't finish checking the image in ${END_TIMEOUT_MS / 1000} seconds. Nothing was installed; it is safe to try again.")
+            } else if (isEnd) sendAgain("The ring didn't finish checking the file in ${END_TIMEOUT_MS / 1000} seconds")
             else fail("The ring stopped taking data. Nothing was installed.")
         } }, if (isEnd) END_TIMEOUT_MS else WRITE_TIMEOUT_MS)
+    }
+
+    /** Every byte went out and the ring hasn't been told to install: the ring is checking, or about to. */
+    private fun atCheck(): Boolean = run?.let { it.totalBytes > 0 && it.sentBytes == it.totalBytes && !it.rebootSent } == true
+
+    /**
+     * The transfer got as far as the ring's check and went quiet there: start over on a fresh link, up to [SEND_TRIES]
+     * transfers in all. The ring dropped what it staged when the link went (or is told to here).
+     */
+    private fun sendAgain(why: String) {
+        val img = image
+        if (ended || img == null) return
+        if (sends >= SEND_TRIES) { abortOnRing(); fail("$why, $sends times in a row. Nothing was installed: the ring keeps the firmware it had. " +
+            "Put the ring on its charger next to the phone, turn the phone's Bluetooth off and on, and try again."); return }
+        sends++
+        log("Firmware update: $why; sending again (attempt $sends of $SEND_TRIES)")
+        abortOnRing()
+        waiting = false; ++token; busyRetries = 0; endSentAt = 0; endAcked = false
+        val g = gatt
+        gatt = null; chars = emptyMap()
+        if (g != null) handler.postDelayed({ try { g.disconnect(); g.close() } catch (_: Exception) {} }, 300)
+        run = SuotaRun(Suota.plan(img))
+        tries = 0; recent.clear(); lastSampleBytes = 0
+        publish { it.copy(phase = FirmwareUpdate.Phase.CONNECTING, sentBytes = 0, sentPackets = 0, recent = emptyList(),
+            message = "$why. Nothing was installed. Sending it again (attempt $sends of $SEND_TRIES)") }
+        // give the ring time to notice the link is gone and start advertising again
+        handler.postDelayed({ if (!ended && gatt == null) connect() }, 4_000)
     }
 
     /** Tells the ring to drop what it staged (best effort: the ring drops it anyway when the link ends). */
