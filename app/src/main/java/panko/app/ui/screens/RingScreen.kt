@@ -78,6 +78,8 @@ data class RingActions(
     val openDeveloper: () -> Unit = {},
     /** Pick a firmware file (.bin) and send it to the ring. */
     val updateFirmware: () -> Unit = {},
+    /** Send the newer firmware this app carries ([RingScreen]'s ringUpdate) to the ring. */
+    val installRingUpdate: () -> Unit = {},
     val openSettings: () -> Unit = {},
     val openRing: () -> Unit = {},
     /** Android's own page for Panko's status notification (hide it, or turn it off). */
@@ -109,7 +111,8 @@ data class RingActions(
 /** The ring itself, opened from Today's status pill: connection, battery and readings, and what the ring does. */
 @Composable
 fun RingScreen(s: AppSettings, live: LiveRing, nowUtc: Long, backgroundAllowed: Boolean, actions: RingActions,
-               listState: LazyListState = rememberLazyListState(), battery: BatteryOutlook? = null) {
+               listState: LazyListState = rememberLazyListState(), battery: BatteryOutlook? = null,
+               ringUpdate: String? = null) {
     LazyColumn(
         Modifier.fillMaxSize(),
         state = listState,
@@ -118,6 +121,17 @@ fun RingScreen(s: AppSettings, live: LiveRing, nowUtc: Long, backgroundAllowed: 
     ) {
         item { PageHeader("Ring", actions.back) }
         item { RingHero(live, s.hasRing) }
+        // newer firmware in the app than on the ring: always one tap away, also after "Install later" or a failed update
+        if (ringUpdate != null && live.connected && s.hasRing && !s.demoRing) item {
+            PankoCard(padding = PaddingValues(Space.xl)) {
+                CardTitle("Ring update ready")
+                Spacer(Modifier.height(Space.xs))
+                Text("Firmware $ringUpdate is in this app and your ring runs an older version. If an update stopped part-way, " +
+                    "nothing was installed and it is safe to try again.", style = Panko.type.body, color = Panko.colors.textMuted)
+                Spacer(Modifier.height(Space.m))
+                PrimaryButton("Update ring to $ringUpdate", Modifier.fillMaxWidth(), onClick = actions.installRingUpdate)
+            }
+        }
         item { DeviceCard(s, live, nowUtc, actions) }
         if (s.hasRing) item {
             ReadingsCard(s.user.heartRateProfile, battery ?: BatteryOutlook(live.battery, live.charging, null, null), s.user.batteryGuard,

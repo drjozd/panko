@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -84,6 +85,7 @@ fun FirmwareScreen(u: FirmwareUpdate, actions: FirmwareActions) {
             }
         }
         item { StageRow(u) }
+        nowText(u)?.let { (title, body) -> item { NowCard(title, body, tint) } }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 StatTile("Packets", "%,d".format(u.sentPackets), "of %,d".format(u.totalPackets), Modifier.weight(1f))
@@ -104,7 +106,7 @@ fun FirmwareScreen(u: FirmwareUpdate, actions: FirmwareActions) {
         item {
             when {
                 u.cancellable -> SecondaryButton("Stop the update", Modifier.fillMaxWidth(), tint = c.bad, onClick = actions.cancel)
-                u.running -> Text("Don't walk away: the ring is installing and will reconnect by itself.", style = Panko.type.caption,
+                u.running -> Text("Keep the phone next to the ring: it is installing and will reconnect by itself.", style = Panko.type.caption,
                     color = c.textMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 u.phase == Phase.DONE -> PrimaryButton("Done", Modifier.fillMaxWidth(), onClick = actions.done)
                 else -> Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -113,6 +115,39 @@ fun FirmwareScreen(u: FirmwareUpdate, actions: FirmwareActions) {
                 }
             }
         }
+    }
+}
+
+/**
+ * What the ring and Panko are doing right now, for the stages where nothing on the page moves: the wait for the link,
+ * the ring's own check of the file (the progress ring sits at 100 % for as long as that takes), the install and the
+ * wait for the ring to come back. Null while sending (the page is busy enough) and once it is over.
+ */
+private fun nowText(u: FirmwareUpdate): Pair<String, String>? = when (u.phase) {
+    Phase.CONNECTING -> "Connecting to the ring" to
+        "Panko opens a separate link to the ring for the update. This takes a few seconds. Keep the ring close to the phone."
+    Phase.CHECKING -> "The ring is checking the file" to
+        "Everything has been sent. The ring now reads the whole file back and checks it before it accepts the update. " +
+        "This usually takes a few seconds and can take up to 45. Keep the ring close and Panko open. " +
+        "Nothing has been installed yet."
+    Phase.RESTARTING -> "The ring is installing ${u.to}" to
+        "The file passed the ring's check. The ring is copying it into place and restarting, which takes about 10 seconds. " +
+        "There is nothing to do: Panko reconnects by itself."
+    Phase.REJOINING -> "Waiting for the ring to come back" to
+        "The ring has restarted. Panko is reconnecting and will ask which firmware it runs now. This can take up to a minute."
+    else -> null
+}
+
+/** [nowText] with a bar that keeps moving, so a long wait doesn't look like a frozen page. */
+@Composable
+private fun NowCard(title: String, body: String, tint: Color) {
+    val c = Panko.colors
+    PankoCard(padding = PaddingValues(Space.l)) {
+        CardTitle(title)
+        Spacer(Modifier.height(Space.s))
+        LinearProgressIndicator(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape), color = tint, trackColor = c.surfaceRaised)
+        Spacer(Modifier.height(Space.s))
+        Text(body, style = Panko.type.body, color = c.textMuted)
     }
 }
 
