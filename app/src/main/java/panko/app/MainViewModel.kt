@@ -225,16 +225,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Newer firmware than the ring runs, not put off: the update sheet shows while this is set. */
     val firmwareOffer: StateFlow<FirmwareOfferUi?> = _firmwareOffer.asStateFlow()
     private var skippedFiles = emptySet<String>()
+    private val _firmwareAvailable = MutableStateFlow<FirmwareImage?>(null)
+    /**
+     * Newer firmware than the connected ring runs, whether or not its sheet was put off: the Ring page keeps a button
+     * for it, so an update that was put off or that failed can be started again without waiting for the sheet.
+     */
+    val firmwareAvailable: StateFlow<FirmwareImage?> = _firmwareAvailable.asStateFlow()
 
     /** Looks in the app and the phone's firmware folder for something newer than the connected ring runs. */
     fun checkFirmwareOffer() = viewModelScope.launch(Dispatchers.IO) {
         val l = live.value
-        if (!l.connected || prefs.demoRing || firmware.value.running) { _firmwareOffer.value = null; return@launch }
+        if (!l.connected || prefs.demoRing) { _firmwareOffer.value = null; _firmwareAvailable.value = null; return@launch }
+        if (firmware.value.running) { _firmwareOffer.value = null; return@launch }
         val (entries, bad) = try { firmwareLibrary.scan() } catch (e: Exception) { db.log("Firmware folder unreadable: ${e.message}"); return@launch }
         bad.filter { it.first !in skippedFiles }.forEach { db.log("Firmware file ${it.first} left out: ${it.second}") }
         skippedFiles = bad.map { it.first }.toSet()
         val pick = FirmwareOffer.pick(entries.map { it.image }, l.firmware, firmwareLibrary.snoozed(System.currentTimeMillis()))
         val from = FirmwareImage.ringNumber(l.firmware)?.let { if (it >= 200) "1.$it" else "V$it" }
+        _firmwareAvailable.value = FirmwareOffer.pick(entries.map { it.image }, l.firmware)
         _firmwareOffer.value = pick?.let { p -> FirmwareOfferUi(p, entries.first { it.image === p }.notes, from) }
     }
 
