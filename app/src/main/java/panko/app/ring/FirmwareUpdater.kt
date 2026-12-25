@@ -78,9 +78,17 @@ class FirmwareUpdater(
         private const val CONNECT_TIMEOUT_MS = 15_000L
         private const val CONNECT_TRIES = 3
         private const val WRITE_TIMEOUT_MS = 4_000L
+        /**
+         * The end command: the ring reads the whole staged image back from flash and checks it before it acknowledges
+         * the write. An idle ring takes 1.2 to 1.6 s over that (measured on 1.221, 25 Dec 2026), but rings on 1.219
+         * were seen to take longer than [WRITE_TIMEOUT_MS], which ended updates that had sent every byte. Waiting costs
+         * nothing: the ring installs nothing until the reboot command.
+         */
+        private const val END_TIMEOUT_MS = 45_000L
         /** The first block also erases the staging area, which takes the ring a moment. */
         private const val STATUS_TIMEOUT_MS = 20_000L
         private const val RECENT = 6
+        private val END = byteArrayOf(0, 0, 0, 0xFE.toByte())
     }
 
     private var gatt: BluetoothGatt? = null
@@ -97,6 +105,9 @@ class FirmwareUpdater(
     private var lastSampleBytes = 0
     private var smoothed = 0f
     private val history = ArrayList<Float>()
+    /** When the end command went out, to log how long the ring's check took (0: not sent). */
+    private var endSentAt = 0L
+    private var endAcked = false
 
     val active: Boolean get() = !ended
 
@@ -105,7 +116,7 @@ class FirmwareUpdater(
         ended = false
         this.address = address; this.image = image
         run = SuotaRun(Suota.plan(image))
-        tries = 0; recent.clear(); history.clear(); lastSampleBytes = 0; smoothed = 0f
+        tries = 0; recent.clear(); history.clear(); lastSampleBytes = 0; smoothed = 0f; endSentAt = 0; endAcked = false
         val r = run!!
         publish { it.copy(phase = FirmwareUpdate.Phase.CONNECTING, to = image.label, totalBytes = r.totalBytes, totalPackets = r.totalPackets,
             sentBytes = 0, sentPackets = 0, speed = 0f, speedHistory = emptyList(), recent = emptyList(),
@@ -195,6 +206,10 @@ class FirmwareUpdater(
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) = handler.post {
             if (g != gatt || ended) return@post
             ++token
+            if (endSentAt != 0L && run?.rebootSent == false && c.uuid == MEM_DEV && !endAcked) {
+                endAcked = true
+                log("Firmware update: the ring acknowledged the end command after ${SystemClock.elapsedRealtime() - endSentAt} ms (status $status)")
+            }
             run?.written(status == BluetoothGatt.GATT_SUCCESS)
             step()
         }.let {}
@@ -259,6 +274,11 @@ class FirmwareUpdater(
             return
         }
         busyRetries = 0
+        val isEnd = s.char == Suota.Target.MEM_DEV && s.value.contentEquals(END)
+        if (isEnd) {
+            endSentAt = SystemClock.elapsedRealtime(); endAcked = false
+            publish { it.copy(phase = FirmwareUpdate.Phase.CHECKING, message = "The ring is checking the image") }
+        }
         if (s.dataBytes > 0) {
             val r = run!!
             recent.addLast(FirmwareUpdate.Packet(r.sentPackets + 1, r.sentBytes, s.value.joinToString(" ") { "%02x".format(it) }))
@@ -268,8 +288,9 @@ class FirmwareUpdater(
         handler.postDelayed({ if (t == token && !ended) {
             if (run?.let { it.totalBytes == it.sentBytes } == true && s.value.contentEquals(byteArrayOf(0, 0, 0, 0xFD.toByte()))) {
                 run?.written(true); step()           // the reboot write's answer can be lost as the ring drops the link
-            } else fail("The ring stopped taking data. Nothing was installed.")
-        } }, WRITE_TIMEOUT_MS)
+            } else if (isEnd) fail("The ring didn't finish checking the image in ${END_TIMEOUT_MS / 1000} seconds. Nothing was installed; it is safe to try again.")
+            else fail("The ring stopped taking data. Nothing was installed.")
+        } }, if (isEnd) END_TIMEOUT_MS else WRITE_TIMEOUT_MS)
     }
 
     /** Tells the ring to drop what it staged (best effort: the ring drops it anyway when the link ends). */
