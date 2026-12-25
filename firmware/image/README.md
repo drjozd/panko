@@ -1,4 +1,8 @@
-# Phase-1 image ("hello ring")
+# The ring image
+
+This page grew with the image and keeps its history (the brick, the boot test, the trial boot, the first builds).
+For the current state, the version history and how to build, see
+[`handbook/firmware-guide.md`](../../handbook/firmware-guide.md).
 
 **25 Nov 2026: the first build of this image killed the spare ring.** Root cause, found by running the ring's own
 bootloader and the chip's ROM (both copied off the test ring with V125) in `tests/emu/ring_emu.py`:

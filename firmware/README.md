@@ -1,7 +1,9 @@
-# Panko ring firmware (in progress)
+# Panko ring firmware
 
-A replacement firmware for the Kmart Anko ring (Dialog DA14535). Not flashed on any ring yet. The ring keeps
-running patched stock V124 until a phase-1 image has been tested on a spare ring.
+A replacement firmware for the Kmart Anko ring (Renesas DA14535). It ships inside the app
+(`app/src/main/assets/firmware/`) and the app installs it over Bluetooth. Start with
+[`handbook/firmware-guide.md`](../handbook/firmware-guide.md): layout, version history, how to build, flash and
+recover, and the rules that keep rings alive.
 
 - `docs/update-path.md`: how stock installs updates, and what a replacement must copy exactly.
 - `docs/protocol.md`: the commands the new firmware answers.
@@ -16,8 +18,9 @@ running patched stock V124 until a phase-1 image has been tested on a spare ring
 - `make -C firmware test` also compiles `image/src/pk_app.c` and `ring_motion.c` against stand-ins for the kit's
   headers (`image/tests/stubs_app`): a compile check, not a build. `make -C firmware size` estimates code and retained
   RAM for the Cortex-M0+ with clang.
-- `image/`: the phase-1 ring image (kit application, update receiver, flash driver, packer). Not flashed yet:
+- `image/`: the ring image (application, sensor drivers, update receiver, flash driver, trial boot, packer, emulator):
   see image/README.md.
 - `tests/data/`: a tester's raw pulse recordings (firmware V124, 24 Nov 2026) with reference beat times.
 
-The vendor kit (SDK 6.0.22) is not in the repository; the image build needs it locally.
+The vendor kit (Renesas SDK6, 6.0.22) is not in the repository; the image build needs it locally
+(handbook/firmware-guide.md, "Building an image").
