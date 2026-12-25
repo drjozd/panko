@@ -60,7 +60,7 @@ when heart-rate readings prove the ring was worn.
 
 ```
 core/  pure Kotlin, no Android; everything that can be wrong about your body lives here and is unit-tested
-  Commands, Decoder, Bytes, HistoryPager   the ring protocol (see the project notes for the packet map)
+  Commands, Decoder, Bytes, HistoryPager   the ring protocol (handbook/stock-protocol.md has the packet map)
   SleepScorer, SleepHabits                 nights: period, stages, score; debt, regularity, bedtime window
   Readiness, Activity, Discoveries, Stats  Ready score, walks/runs/naps, tag effects (Welch t), percentiles
   Power                                    heart-rate profiles, battery drain model and guard, move reminders
@@ -75,6 +75,12 @@ app/
 
 Data flow: the ring → `RingService` → `Db` → `Insights` (off the main thread, in `MainViewModel`) → plain state → screens.
 Screens never touch the database, so the same code renders real data, demo data and test fixtures.
+
+## Working on Panko
+
+[`AGENTS.md`](AGENTS.md) is the starting point for contributors and for coding agents: the rules that keep rings
+alive, and a map of the [`handbook/`](handbook/README.md) (ring hardware, both protocols, the app, the firmware, building
+and releasing, what each number is worth, open work).
 
 ## Testing
 
