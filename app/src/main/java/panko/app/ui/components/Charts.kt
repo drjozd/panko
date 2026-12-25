@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.height
@@ -19,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -31,6 +34,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
@@ -44,6 +48,7 @@ import panko.core.SleepScorer
 import panko.core.UsualRange
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -383,17 +388,58 @@ fun HourBars(values: IntArray, color: Color, modifier: Modifier = Modifier, high
     }
 }
 
+/** The reading (timed or spot check) nearest in time to [t], or null when the day has none. */
+internal fun nearestReading(minutes: List<Pair<Long, Int>>, spots: List<Pair<Long, Int>>, t: Long): Pair<Long, Int>? =
+    (minutes + spots).minByOrNull { abs(it.first - t) }
+
+/** The time of day under a touch at [px] on a [HeartDayChart] that is [width] wide with a [left] gutter, kept inside the day. */
+internal fun heartChartTime(dayStartUtc: Long, px: Float, left: Float, width: Float): Long =
+    dayStartUtc + ((px - left) / (width - left).coerceAtLeast(1f) * 86_400f).toLong().coerceIn(0L, 86_399L)
+
 /**
  * A day of heart rate: readings as a line (broken where readings are more than 20 minutes apart), spot checks as
  * rings, and optionally your usual resting band as a soft stripe.
+ *
+ * With [onExplore] the chart can be explored by touch: put a finger on it and drag sideways, and the reading nearest
+ * the finger is reported and marked ([selected]) until [onExploreEnd]. A drag that starts up or down is left to the
+ * page, so the screen still scrolls from the chart.
  */
 @Composable
 fun HeartDayChart(dayStartUtc: Long, minutes: List<Pair<Long, Int>>, spots: List<Pair<Long, Int>>, modifier: Modifier = Modifier,
-                  restingBand: UsualRange? = null) {
+                  restingBand: UsualRange? = null, selected: Pair<Long, Int>? = null,
+                  onExplore: ((Pair<Long, Int>) -> Unit)? = null, onExploreEnd: () -> Unit = {}) {
+    val data = rememberUpdatedState(Triple(dayStartUtc, minutes, spots))
+    val explore = rememberUpdatedState(onExplore)
+    val exploreEnd = rememberUpdatedState(onExploreEnd)
+    val touch = if (onExplore == null) Modifier else Modifier.pointerInput(Unit) {
+        val left = 30.dp.toPx()
+        fun pick(px: Float) {
+            val (day, m, sp) = data.value
+            nearestReading(m, sp, heartChartTime(day, px, left, size.width.toFloat()))?.let { explore.value?.invoke(it) }
+        }
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            pick(down.position.x)
+            var sideways = false
+            while (true) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                val d = change.position - down.position
+                if (!sideways) {
+                    // up or down first: that is the page scrolling, not a look at the chart
+                    if (abs(d.y) > viewConfiguration.touchSlop && abs(d.y) > abs(d.x)) break
+                    if (abs(d.x) > viewConfiguration.touchSlop / 2 && abs(d.x) > abs(d.y)) sideways = true
+                }
+                if (sideways) change.consume()
+                pick(change.position.x)
+            }
+            exploreEnd.value()
+        }
+    }
     val c = Panko.colors
     val tm = rememberTextMeasurer()
     val caption = Panko.type.caption.copy(color = c.textMuted)
-    Canvas(modifier.fillMaxWidth().height(180.dp).semantics { contentDescription = "Heart rate through the day" }) {
+    Canvas(modifier.fillMaxWidth().height(180.dp).semantics { contentDescription = "Heart rate through the day" }.then(touch)) {
         val left = 30.dp.toPx(); val bottom = size.height - 20.dp.toPx(); val top = 6.dp.toPx()
         val all = minutes.map { it.second } + spots.map { it.second } + listOfNotNull(restingBand?.low?.toInt())
         val lo = ((all.minOrNull() ?: 50) - 8).coerceAtLeast(30) / 10 * 10
@@ -420,6 +466,12 @@ fun HeartDayChart(dayStartUtc: Long, minutes: List<Pair<Long, Int>>, spots: List
         for ((t, b) in spots) {
             drawCircle(c.surface, 7.dp.toPx(), Offset(x(t), y(b)))
             drawCircle(c.heart, 5.dp.toPx(), Offset(x(t), y(b)), style = Stroke(2.5.dp.toPx()))
+        }
+        // the reading being explored: a hairline down to the time axis and a dot on the reading itself
+        selected?.let { (t, b) ->
+            drawLine(c.textMuted, Offset(x(t), top), Offset(x(t), bottom), 1.dp.toPx())
+            drawCircle(c.surface, 7.dp.toPx(), Offset(x(t), y(b)))
+            drawCircle(c.heart, 5.dp.toPx(), Offset(x(t), y(b)))
         }
     }
 }
