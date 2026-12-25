@@ -37,6 +37,17 @@ class OffFingerTest {
         assertEquals(1, OffFinger.spans(mapOf(t0 to 29_99)).size)
     }
 
+    @Test fun aColdReadingOnAWalkIsACoolHandNotARingOnATable() {
+        // cold from reading 10 to 20; steps up to four minutes before reading 14, then none
+        val steps = (0..(14 * 5 - 4)).associate { m -> (t0 + m * 60L) to 40 }
+        val s = OffFinger.spans(temps(48, 10..20), steps)
+        // readings 10..15 have steps in the ten minutes before them; 16 is the first that counts
+        assertEquals(1, s.size)
+        assertEquals(t0 + 16 * 300L - OffFinger.COOLING_S, s[0].first)
+        assertEquals(t0 + 20 * 300L + OffFinger.WARMING_S, s[0].last)
+        assertEquals(emptyList<LongRange>(), OffFinger.spans(temps(12, 4..8), (0..60).associate { m -> (t0 + m * 60L) to 12 }))
+    }
+
     @Test fun offFingerWindowsAreImplausible() {
         // what 1.209 logged on the bedside table, 7 Dec: 157 bpm, no breathing value
         assertTrue(OffFinger.implausibleWindow(157, null))

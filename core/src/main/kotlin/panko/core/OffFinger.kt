@@ -10,16 +10,27 @@ package panko.core
  *
  * A chip cools for a few minutes after the ring comes off, and warms within one reading once it is back on, so each
  * cold reading covers the [COOLING_S] before it and the [WARMING_S] after it.
+ *
+ * Cold alone is not enough: a worn hand out walking often reads under 30 °C (27 Nov – 16 Dec: 88 of 1021 readings
+ * with 100 or more steps in the five minutes before; asleep, 5 of 1408). So a cold reading with steps in the
+ * [MOVING_S] before it is a cool hand, not a ring on a table (firmware 1.220 decides the same way).
  */
 object OffFinger {
     const val WORN_MIN_CENTI = 30_00
     const val COOLING_S = 15 * 60L
     const val WARMING_S = 5 * 60L
+    const val MOVING_S = 10 * 60L
 
     /** Stretches off the finger, oldest first, merged where they touch. Times are UTC seconds, ends inclusive. */
-    fun spans(temperatureCenti: Map<Long, Int>): List<LongRange> {
+    fun spans(temperatureCenti: Map<Long, Int>, stepsByMinute: Map<Long, Int> = emptyMap()): List<LongRange> {
         val out = ArrayList<LongRange>()
+        val stepTimes = stepsByMinute.filterValues { it > 0 }.keys.sorted()
+        fun moved(t: Long): Boolean {
+            val i = stepTimes.binarySearch(t - MOVING_S).let { if (it < 0) -it - 1 else it }
+            return i < stepTimes.size && stepTimes[i] <= t
+        }
         for (t in temperatureCenti.filterValues { it < WORN_MIN_CENTI }.keys.sorted()) {
+            if (moved(t)) continue
             val a = t - COOLING_S
             val b = t + WARMING_S
             val last = out.lastOrNull()
