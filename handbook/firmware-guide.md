@@ -46,9 +46,10 @@ better curve, the trial boot and the `FAC` escape hatch, and stricter checks on 
 | 1.218 | Never flashed |
 | 1.219 | The light check no longer stops or refuses any reading; it only keeps a tally (`bc 05`). Nothing counted on the charger |
 | 1.220 | Temperature wear check only on a ring that has lain still for 10 minutes |
-| 1.221 | Heartbeat proof: no heart rate unless the pulse signal is big enough to be blood (level ≥ 350). The current release |
+| 1.221 | Heartbeat proof: no heart rate unless the pulse signal is big enough to be blood (level ≥ 350) |
+| 1.222 | Flat and still = off: a ring lying flat (its hole upright) at the end of two still minutes counts as off until it moves. Timed readings stop; readings the wearer starts still run |
 
-The lesson in rows 1.215–1.221 is in [health-signals-and-limits.md](health-signals-and-limits.md#telling-worn-from-not-worn).
+The lesson in rows 1.215–1.222 is in [health-signals-and-limits.md](health-signals-and-limits.md#telling-worn-from-not-worn).
 
 ## Building an image
 
@@ -118,7 +119,7 @@ Keep the phone beside the ring during an install; it takes under a minute. The r
 
 ## Constraints to design within
 
-- **Size:** 49,152 bytes for header + code. 1.221 is 46,800.
+- **Size:** 49,152 bytes for header + code. 1.222 is 46,800.
 - **Retained RAM:** 2,800 bytes, about 30 free. New state has to be tiny or reuse memory that is idle at the time
   (the spell recorder borrows the heart-rate reading's buffer). Heavy signal processing belongs on the phone, fed by
   the raw streams.

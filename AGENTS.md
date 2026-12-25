@@ -51,7 +51,7 @@ a dead ring. One was killed this way in November 2026; the safeguards below exis
    recoverable. Any change there needs the host tests, the emulator boot test and the trial-boot fallback test.
 4. **Keep the trial boot and the `b9 46 41 43` escape hatch.** They are the way back to factory firmware.
 5. **Header + code must stay at or under 49,152 bytes**, and the retained RAM under `CFG_RET_DATA_SIZE` (2,800 bytes).
-   Both are nearly full: 1.221 is 46,800 bytes and uses about 2,770 bytes of retained RAM. Measure before adding.
+   Both are nearly full: 1.222 is 46,800 bytes and uses about 2,775 of the retained bytes. Measure before adding.
 6. **Never send stock command `0e`** (device mode, includes a factory reset) or `53`, `54`. `Commands.isDangerous`
    lists them and the in-app console refuses them.
 7. **Ask the ring's owner before every flash.** It is their ring; say what the build changes and whether it has run
@@ -97,7 +97,8 @@ a dead ring. One was killed this way in November 2026; the safeguards below exis
 
 ## State of things (25 December 2026)
 
-- Latest release: Panko 1.0.31, bundling ring firmware 1.221.
+- Ring firmware on `main`: 1.222. The latest app release is on the
+  [releases page](https://github.com/drjozd/panko/releases/latest).
 - Firmware has run on rings reporting model codes 0058 and 0056. Other codes are flashed only after a warning.
 - Known gaps and ideas worth picking up are listed at the end of
   [handbook/health-signals-and-limits.md](handbook/health-signals-and-limits.md).

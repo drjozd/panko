@@ -62,8 +62,9 @@ This took more iterations than anything else, and the order they failed in is wo
 8. **On the phone:** `OffFinger` and `WornStore` hide cold-and-no-steps stretches at read time, and the wearer can
    mark any stretch "wasn't wearing the ring" (and undo it).
 
-In progress at the time of writing: treating a ring lying flat and still (its hole axis vertical for two still
-minutes) as off, since a worn ring is almost never in that position.
+9. **Flat and still (1.222):** a ring lying flat (its hole upright, within about 12 degrees) at the end of two still
+   minutes counts as off until it moves. A worn ring is almost never in that position, asleep included. It is one
+   sure sign of "off", not the only way a ring can be off.
 
 Lessons: test on a moving hand outdoors before believing a wear rule; prefer rules that withhold a doubtful number
 over rules that switch the sensor off; keep every threshold adjustable over Bluetooth (`bc 01`) so it can be tuned
