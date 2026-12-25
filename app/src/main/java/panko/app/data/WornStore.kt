@@ -4,7 +4,7 @@ import panko.core.OffFinger
 
 /**
  * [inner] as the analysis should see it: heart rates, sleep codes and rest-window values from when the ring lay off
- * the finger are left out. Off the finger is: chip under 30 °C (see [OffFinger]), or a stretch you marked as not worn
+ * the finger are left out. Off the finger is: chip under 30 °C with no steps just before (see [OffFinger]), or a stretch you marked as not worn
  * ([HealthStore.notWorn]); there the heart-rate and oxygen readings you started go too. Nothing stored is changed, so
  * a better rule later applies to the old data too, and taking a mark away brings its readings back.
  */
@@ -15,7 +15,7 @@ class WornStore(private val inner: HealthStore) : HealthStore by inner {
         val marked = marked(fromUtc, toUtc)
         if (marked.isNotEmpty()) values = values.filterKeys { t -> marked.none { t >= it.fromUtc && t < it.toUtc } }
         val temps = inner.minutes(MinuteKind.TEMPERATURE, fromUtc - OffFinger.WARMING_S, toUtc + OffFinger.COOLING_S)
-        val off = OffFinger.spans(temps)
+        val off = OffFinger.spans(temps, inner.minutes(MinuteKind.STEPS, fromUtc - OffFinger.WARMING_S - OffFinger.MOVING_S, toUtc + OffFinger.COOLING_S + 60))
         if (off.isEmpty()) return values
         return values.filterKeys { !OffFinger.covers(off, it) }
     }

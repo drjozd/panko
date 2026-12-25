@@ -19,6 +19,10 @@
  * had stopped every reading outdoors.
  * 1.218: the light check judges only readings the wearer asks for; timed readings and rest windows run without it
  * (it was still ending a worn ring's readings by the hundred).
+ * 1.221: heartbeat proof (core/pk_hr.h): no heart rate from a signal too small to be blood, whoever asked for the
+ * reading. A ring on a desk no longer makes up a pulse from its ripple.
+ * 1.220: the chip-temperature wear check only counts on a ring that has lain still for WEAR_GATE_MIN minutes: a
+ * cool hand out walking is no longer taken for a ring on a table.
  * 1.219: the light check has no say over any heart-rate reading. The ring's own timed readings and rest windows
  * always run (unless the chip is cold, as since 1.211), and a reading the wearer asks for is never refused, stopped
  * or put on hold (it ends HR_LIVE_HOLD_MS after the last 14, pulse or not). The probes still run first, for the LED
@@ -60,7 +64,7 @@
 #include "pk_suota.h"
 #endif
 
-#define FW_VERSION 219             /* reported in 0c (stock reports 114, our patches 116-125) */
+#define FW_VERSION 221             /* reported in 0c (stock reports 114, our patches 116-125) */
 #define FW_BUILD 14                 /* reported in b0 */
 #define PROTO 1
 #define TICK_FAST 10               /* app timer, 10 ms units: 100 ms while streaming, measuring or sending history */
@@ -108,14 +112,18 @@
 /*
  * Wear (1.211). Off the finger the pulse detector can lock onto noise: 26 Nov - 11 Dec 1.209 logged 67 "steady"
  * windows at 137-160 bpm on a table, every one with the chip under 30 °C; worn, the chip reads 31-39 °C. So before a
- * timed reading or a rest window, and after every WEAR_STILL_MIN minutes of lying still, the chip's temperature is
+ * timed reading or a rest window, and every few minutes of lying still, the chip's temperature is
  * read (no LED, a few ms of ADC). Under 30 °C the ring counts as off: no timed readings and no rest windows until it
  * moves, and the minutes are logged as tried without a pulse, so the wear rule (core/pk_hist.c) turns them "off" at
  * once. A reading someone asks for (14, 23 02) always runs. The optical probe of each reading is kept (b7) to fit
  * a light-based check later.
  */
 #define WEAR_WARM_RAW 736          /* chip ADC above its 25 °C word for 30 °C: 5 x 147.2 (core Decoder.ChipTemperature) */
-#define WEAR_STILL_MIN 15
+/* 1.220: the chip's temperature only counts once the ring has lain still this many minutes. A worn hand out walking
+ * often reads under 30 °C (88 of 1021 temperature polls with 100+ steps in the five minutes before, 27 Nov - 16 Dec;
+ * 25 Dec: an hour's walk at 30-31 °C logged 2 readings), while asleep a worn ring is warm (5 of 1408 polls under
+ * 30 °C) but lies still for hours, so stillness alone cannot tell. Still and cold together is off the finger. */
+#define WEAR_GATE_MIN 10
 #define OX_ENOUGH 6                /* ... and ends once this many four-second windows counted */
 #define KNOCK_JUMP 251             /* stock's threshold (0x07fc1e10) on the magnitude of its samples: about 1000 a g,
                                       the units of the 50 frames (raw >> 2). So a jump of a quarter g. Builds up to
@@ -487,7 +495,7 @@ static void minute_roll(void)
         bool still = motion_acc <= STILL_MOTION * 16u + 15u && !minute_steps && !charging;
         still_min = (uint8_t)(!still ? 0 : still_min < 255 ? still_min + 1 : 255);
         if (!still) { rest_fails = 0; off_finger = 0; } /* it moved: perhaps it is on a finger again */
-        else if (still_min % WEAR_STILL_MIN == 0 && hr_mode == HR_NONE && !ox_on) wear_check();
+        else if (still_min >= WEAR_GATE_MIN && still_min % 5 == 0 && hr_mode == HR_NONE && !ox_on) wear_check();
     }
     cur_minute = minute;
     minute_steps = 0; minute_hr = 0; minute_hr_ticks = 0; motion_acc = 0; minute_moving = 0;
@@ -538,7 +546,8 @@ static void ox_end(void);
 static void hr_begin(uint8_t mode)
 {
     if (mode == HR_LIVE && rest_ox) ox_end();           /* the wearer's reading comes before a window's oxygen check */
-    if (hr_mode == HR_NONE && mode != HR_LIVE && wear_check()) return;   /* off the finger: nothing to measure */
+    /* still and cold: off the finger, nothing to measure (1.220: a moving ring is worn, whatever its temperature) */
+    if (hr_mode == HR_NONE && mode != HR_LIVE && still_min >= WEAR_GATE_MIN && wear_check()) return;
     if (hr_mode == HR_NONE) {
         /* on the charger, or while a light shows, there is no reading (stock: the light request outranks it); nor
          * during a blood-oxygen reading (stock: that request outranks heart rate) */

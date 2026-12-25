@@ -52,7 +52,8 @@ class HealthExportTest {
         val offTo = offFrom + 6 * 3600
         val store = object : HealthStore by base {
             override fun minutes(kind: MinuteKind, fromUtc: Long, toUtc: Long): Map<Long, Int> =
-                if (kind != MinuteKind.TEMPERATURE) base.minutes(kind, fromUtc, toUtc)
+                if (kind == MinuteKind.STEPS) base.minutes(kind, fromUtc, toUtc).filterKeys { it !in offFrom until offTo }   // a ring on a table takes no steps
+                else if (kind != MinuteKind.TEMPERATURE) base.minutes(kind, fromUtc, toUtc)
                 else base.minutes(kind, fromUtc, toUtc).filterKeys { it !in offFrom until offTo } +
                     (offFrom until offTo step 300).filter { it in fromUtc until toUtc }.associateWith { 24_00 }
         }

@@ -11,6 +11,18 @@
 #define PK_HR_FS_X10 242            /* samples a second x 10 */
 #define PK_HR_KEEP 9                /* intervals kept for the median */
 #define PK_HR_MIN_INTERVALS 5       /* before a value is reported */
+/*
+ * Heartbeat proof (1.221): a pulse is not only regular, it is big. Each beat pushes blood through the finger and the
+ * signal swings with it; with no finger there is only a small ripple, which can be just as regular (a ring on a desk
+ * logged 136-161 beats a minute from one). So no value while the beat detector's own measure of a beat's size
+ * (pk_beats_t.level: the peak of the smoothed fall, x4) is under this.
+ * Measured 15 Dec 2026 (firmware 1.214, LED at its cap, 10 s runs; swing = 5th to 95th percentile of the signal less
+ * its one-second mean): desk 138-156, fabric 73-92, box 108-122, torch on the sensor 244-272; a warm finger, hand
+ * still, 921-1088. The level runs at 0.8 (noise) to 1.3 (a pulse) times that swing, so off the finger it stays under
+ * about 250 and on that finger over about 1000. Set low on purpose: a cold finger's pulse is weaker and has not been
+ * measured, and a value lost on a worn ring costs more than a ripple let through.
+ */
+#define PK_HR_MIN_LEVEL 350
 #define PK_HR_WIN 96                /* samples compared for the periodicity check (4 s) */
 #define PK_HR_MAXLAG 40             /* longest beat interval checked, in samples (36 beats a minute) */
 #define PK_HR_SD (PK_HR_WIN + PK_HR_MAXLAG + 2)
