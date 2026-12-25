@@ -85,6 +85,8 @@ class FirmwareUpdater(
          * nothing: the ring installs nothing until the reboot command.
          */
         private const val END_TIMEOUT_MS = 45_000L
+        /** How long the slow link is given to take effect before the end command (the phone needs a second or two). */
+        private const val SLOW_LINK_MS = 3_000L
         /** The first block also erases the staging area, which takes the ring a moment. */
         private const val STATUS_TIMEOUT_MS = 20_000L
         private const val RECENT = 6
@@ -116,6 +118,7 @@ class FirmwareUpdater(
     private var endSentAt = 0L
     private var endAcked = false
     private var sends = 0
+    private var slowed = false
 
     val active: Boolean get() = !ended
 
@@ -124,7 +127,7 @@ class FirmwareUpdater(
         ended = false
         this.address = address; this.image = image
         run = SuotaRun(Suota.plan(image))
-        tries = 0; recent.clear(); history.clear(); lastSampleBytes = 0; smoothed = 0f; endSentAt = 0; endAcked = false; sends = 1
+        tries = 0; recent.clear(); history.clear(); lastSampleBytes = 0; smoothed = 0f; endSentAt = 0; endAcked = false; sends = 1; slowed = false
         val r = run!!
         publish { it.copy(phase = FirmwareUpdate.Phase.CONNECTING, to = image.label, totalBytes = r.totalBytes, totalPackets = r.totalPackets,
             sentBytes = 0, sentPackets = 0, speed = 0f, speedHistory = emptyList(), recent = emptyList(),
@@ -281,6 +284,18 @@ class FirmwareUpdater(
     private fun write(s: Suota.Step.Write) {
         val g = gatt ?: return
         val c = chars[s.char] ?: return
+        if (!slowed && s.char == Suota.Target.MEM_DEV && s.value.contentEquals(END)) {
+            // The ring stops serving Bluetooth for about a second while it checks the file. On the fast link used for
+            // sending, the radio events that pile up in that second can use up the ring's Bluetooth memory and restart
+            // it. So ask for the slow link first, give the phone time to switch, and only then send the end command.
+            slowed = true
+            try { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER) } catch (_: SecurityException) {}
+            log("Firmware update: everything sent; slowing the link for ${SLOW_LINK_MS} ms before the ring's check")
+            publish { it.copy(phase = FirmwareUpdate.Phase.CHECKING, message = "Getting the ring ready to check the image") }
+            val t = ++token
+            handler.postDelayed({ if (t == token && !ended && g == gatt) write(s) }, SLOW_LINK_MS)
+            return
+        }
         val type = if (s.noResponse) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         val ok = try {
             if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, s.value, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS
@@ -327,7 +342,7 @@ class FirmwareUpdater(
         sends++
         log("Firmware update: $why; sending again (attempt $sends of $SEND_TRIES)")
         abortOnRing()
-        waiting = false; ++token; busyRetries = 0; endSentAt = 0; endAcked = false
+        waiting = false; ++token; busyRetries = 0; endSentAt = 0; endAcked = false; slowed = false
         val g = gatt
         gatt = null; chars = emptyMap()
         if (g != null) handler.postDelayed({ try { g.disconnect(); g.close() } catch (_: Exception) {} }, 300)
