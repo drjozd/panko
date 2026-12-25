@@ -217,7 +217,14 @@ class FirmwareUpdater(
             ++token
             if (endSentAt != 0L && run?.rebootSent == false && c.uuid == MEM_DEV && !endAcked) {
                 endAcked = true
-                log("Firmware update: the ring acknowledged the end command after ${SystemClock.elapsedRealtime() - endSentAt} ms (status $status)")
+                val ms = SystemClock.elapsedRealtime() - endSentAt
+                if (status == BluetoothGatt.GATT_SUCCESS) log("Firmware update: the ring acknowledged the end command after $ms ms")
+                else {
+                    // the phone gave up on the write: the link went while the ring was checking (133 and 147 are link losses)
+                    log("Firmware update: the end command got no answer, the phone reported status $status after $ms ms")
+                    sendAgain("The link to the ring dropped while the ring was checking the file")
+                    return@post
+                }
             }
             run?.written(status == BluetoothGatt.GATT_SUCCESS)
             step()
