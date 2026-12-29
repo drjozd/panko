@@ -54,171 +54,29 @@ import kotlin.math.min
 
 /* All charts are drawn on Canvas with the theme's colours and the caption text style, so they look like one family. */
 
-/** How score rings are drawn; picked in Settings > Score rings. */
-enum class RingStyle(val label: String) {
-    CLASSIC("Classic"), SPRAY("Spray paint"), ONION("Onion rings"), DASHES("Dashes"), GAUGE("Gauge");
-    companion object { fun of(name: String?) = values().firstOrNull { it.name == name } ?: CLASSIC }
-}
-
-val LocalRingStyle = androidx.compose.runtime.staticCompositionLocalOf { RingStyle.CLASSIC }
-
-/** Circular score that fills clockwise from the top, with the number in the middle, drawn in the chosen [RingStyle]. */
+/** Progress as a ring that fills clockwise from the top, with [content] in the middle. */
 @Composable
-fun ScoreRing(value: Int?, color: Color, size: Dp, stroke: Dp, modifier: Modifier = Modifier, style: RingStyle = LocalRingStyle.current,
-              content: @Composable () -> Unit = {}) {
+fun ProgressRing(value: Int?, color: Color, size: Dp, stroke: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit = {}) {
     val track = Panko.colors.surfaceRaised
-    val frac by animateFloatAsState((value ?: 0).coerceIn(0, 100) / 100f, tween(700), label = "score")
+    val frac by animateFloatAsState((value ?: 0).coerceIn(0, 100) / 100f, tween(700), label = "progress")
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(size)) {
             val s = stroke.toPx()
-            val f = if (value != null && value > 0) frac else 0f
-            when (style) {
-                RingStyle.CLASSIC -> classicRing(f, color, track, s)
-                RingStyle.SPRAY -> sprayRing(f, color, s)
-                RingStyle.ONION -> onionRing(f, color, s)
-                RingStyle.DASHES -> dashRing(f, color, track, s)
-                RingStyle.GAUGE -> gaugeRing(f, color, track, s)
-            }
+            val box = Size(this.size.width - s, this.size.height - s)
+            drawArc(track, 0f, 360f, false, Offset(s / 2, s / 2), box, style = Stroke(s))
+            if (frac > 0f) drawArc(color, -90f, 360f * frac, false, Offset(s / 2, s / 2), box, style = Stroke(s, cap = StrokeCap.Round))
         }
         content()
     }
 }
 
-private fun DrawScope.ringBox(s: Float): Pair<Offset, Size> = Offset(s / 2, s / 2) to Size(size.width - s, size.height - s)
-
-private fun DrawScope.classicRing(f: Float, color: Color, track: Color, s: Float) {
-    val (tl, box) = ringBox(s)
-    drawArc(track, 0f, 360f, false, tl, box, style = Stroke(s))
-    if (f > 0f) drawArc(color, -90f, 360f * f, false, tl, box, style = Stroke(s, cap = StrokeCap.Round))
-}
-
-/** A point on the ring's centre line, [deg] clockwise from 3 o'clock, [dr] px off the line. */
-private fun DrawScope.onRing(deg: Float, s: Float, dr: Float = 0f): Offset {
-    val r = (size.minDimension - s) / 2 + dr
-    val a = Math.toRadians(deg.toDouble())
-    return Offset(center.x + r * kotlin.math.cos(a).toFloat(), center.y + r * kotlin.math.sin(a).toFloat())
-}
-
-/** Like the P in the logo: a sprayed arc with overspray speckles, dripping where it stops. */
-private fun DrawScope.sprayRing(f: Float, color: Color, s: Float) {
-    val (tl, box) = ringBox(s)
-    drawArc(color.copy(alpha = 0.10f), 0f, 360f, false, tl, box, style = Stroke(s))
-    if (f <= 0f) return
-    val sweep = 360f * f
-    drawArc(color.copy(alpha = 0.16f), -90f, sweep, false, tl, box, style = Stroke(s * 1.9f, cap = StrokeCap.Round))
-    drawArc(color.copy(alpha = 0.9f), -90f, sweep, false, tl, box, style = Stroke(s, cap = StrokeCap.Round))
-    val rnd = kotlin.random.Random(color.hashCode())
-    val dot = 1.dp.toPx()
-    repeat((110 * f).toInt() + 8) {
-        val t = rnd.nextFloat()
-        val spread = (rnd.nextFloat() + rnd.nextFloat() - 1f) * s * 1.5f
-        drawCircle(color.copy(alpha = 0.25f + rnd.nextFloat() * 0.55f), dot * (0.5f + rnd.nextFloat() * 0.9f), onRing(-90f + sweep * t, s, spread))
-    }
-    val end = onRing(-90f + sweep, s)
-    val drip = s * (1.1f + rnd.nextFloat() * 0.6f)
-    drawLine(color.copy(alpha = 0.9f), end, end.copy(y = end.y + drip), strokeWidth = s * 0.32f, cap = StrokeCap.Round)
-    drawCircle(color.copy(alpha = 0.9f), s * 0.26f, end.copy(y = end.y + drip))
-}
-
-/** The logo's onion ring: a battered ring that gets coated in crumbs as the score climbs. */
-private fun DrawScope.onionRing(f: Float, color: Color, s: Float) {
-    val (tl, box) = ringBox(s)
-    drawArc(color.copy(alpha = 0.16f), 0f, 360f, false, tl, box, style = Stroke(s * 1.25f))
-    if (f <= 0f) return
-    val sweep = 360f * f
-    drawArc(color.copy(alpha = 0.32f), -90f, sweep, false, tl, box, style = Stroke(s * 1.25f, cap = StrokeCap.Round))
-    val rnd = kotlin.random.Random(color.hashCode() * 31)
-    val dot = 1.dp.toPx()
-    repeat(170) {
-        val t = rnd.nextFloat()
-        val dr = (rnd.nextFloat() - 0.5f) * s * 1.2f
-        val r = dot * (0.7f + rnd.nextFloat() * 1.1f)
-        val a = 0.6f + rnd.nextFloat() * 0.4f
-        if (t <= f) drawCircle(color.copy(alpha = a), r, onRing(-90f + 360f * t, s, dr))
-    }
-}
-
-/** Twenty ticks with clear gaps; a tick lights for every 5 points. */
-private fun DrawScope.dashRing(f: Float, color: Color, track: Color, s: Float) {
-    val (tl, box) = ringBox(s)
-    val ticks = 20
-    val step = 360f / ticks
-    val gap = 6f
-    val lit = kotlin.math.round(f * ticks).toInt()
-    for (i in 0 until ticks) {
-        drawArc(if (i < lit) color else track, -90f + i * step + gap / 2, step - gap, false, tl, box, style = Stroke(s, cap = StrokeCap.Butt))
-    }
-}
-
-/** A dial: 240 degrees open at the bottom, with a knob where the value stops. */
-private fun DrawScope.gaugeRing(f: Float, color: Color, track: Color, s: Float) {
-    val (tl, box) = ringBox(s)
-    drawArc(track, 150f, 240f, false, tl, box, style = Stroke(s, cap = StrokeCap.Round))
-    for (i in 0..10) {
-        val deg = 150f + 24f * i
-        drawLine(track, onRing(deg, s, -s * 0.95f), onRing(deg, s, -s * (if (i % 5 == 0) 1.6f else 1.3f)), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
-    }
-    if (f <= 0f) return
-    drawArc(color, 150f, 240f * f, false, tl, box, style = Stroke(s, cap = StrokeCap.Round))
-    val knob = onRing(150f + 240f * f, s)
-    drawCircle(color, s * 0.75f, knob)
-    drawCircle(Color.White, s * 0.32f, knob)
-}
-
-/** Picks a [RingStyle], each option drawn as it will look: Ready, Sleep and Activity at sample scores. */
+/** A day's score beside its measurement: the number, its verdict, and the mark that says the score is ours. */
 @Composable
-fun RingStyleDialog(current: RingStyle, onPick: (RingStyle) -> Unit, onDismiss: () -> Unit) {
-    val c = Panko.colors
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss, containerColor = c.surface,
-        title = { Text("Score rings", style = Panko.type.title, color = c.text) },
-        text = {
-            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                for (st in RingStyle.values()) {
-                    val selected = st == current
-                    androidx.compose.foundation.layout.Row(
-                        Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                            .background(if (selected) c.surfaceRaised else Color.Transparent)
-                            .clickable(role = androidx.compose.ui.semantics.Role.RadioButton) { onPick(st) }
-                            .semantics(mergeDescendants = true) { contentDescription = st.label + if (selected) ", selected" else "" }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(st.label, style = Panko.type.bodyStrong, color = c.text, modifier = Modifier.weight(1f))
-                        for ((v, col) in listOf(83 to c.ready, 85 to c.sleep, 74 to c.accent)) {
-                            ScoreRing(v, col, 40.dp, 4.dp, Modifier.padding(start = 6.dp), style = st) {
-                                Text("$v", style = Panko.type.caption, color = c.text)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { androidx.compose.material3.TextButton(onDismiss) { Text("Close", style = Panko.type.bodyStrong, color = c.text) } },
-    )
-}
-
-/**
- * The ring at the top of a day screen: the score inside, its verdict underneath. With [onClick] the whole ring is a
- * button that opens what shaped the score, and a chevron after the verdict says so (as on Today's scores). The
- * chevron hangs past the verdict into the card's margin, so the ring sits where it does without one.
- */
-@Composable
-fun HeroScore(value: Int?, verdict: String, color: Color, onClick: (() -> Unit)? = null) {
-    val tappable = if (onClick == null) Modifier else Modifier.clickable(
-        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-        indication = androidx.compose.material3.ripple(bounded = false, radius = 60.dp),
-        role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "See what shaped the score", onClick = onClick)
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = tappable.semantics(mergeDescendants = true) {}) {
-        ScoreRing(value, color, size = 84.dp, stroke = 8.dp) {
-            Text(value?.toString() ?: "–", style = Panko.type.number, color = Panko.colors.text)
-        }
-        androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
-        Box {
-            Text(verdict, style = Panko.type.caption, color = Panko.colors.textMuted)
-            if (onClick != null) PankoIcon(panko.app.R.drawable.ic_chevron_right, null, tint = Panko.colors.textFaint, size = 16.dp,
-                modifier = Modifier.align(Alignment.CenterEnd).offset(x = 15.dp))
-        }
+fun HeroScore(value: Int?, verdict: String) {
+    Column(horizontalAlignment = Alignment.End, modifier = Modifier.semantics(mergeDescendants = true) {}) {
+        Text(value?.toString() ?: "–", style = Panko.type.number, color = Panko.colors.text)
+        Text(verdict, style = Panko.type.label, color = Panko.colors.text)
+        KindTag(Kind.OURS)
     }
 }
 
@@ -239,92 +97,98 @@ private fun DrawScope.label(tm: TextMeasurer, text: String, style: TextStyle, x:
 }
 
 /**
- * Hypnogram: three lanes (awake on top, light, deep at the bottom), one rounded block per run of a stage, with thin
- * connectors between lanes, and heart rate as a faint line across the whole night.
+ * The night as one soft shape hanging from the line you surface to: the deeper the sleep, the lower it hangs. Its edge
+ * is blurred because the stages are estimates; being awake is drawn crisp above the line. Heart rate runs underneath.
  */
 @Composable
-fun Hypnogram(
+fun NightShape(
     stages: IntArray,
     onsetUtc: Long,
     zone: ZoneId,
     modifier: Modifier = Modifier,
     heartRate: List<Pair<Int, Int>> = emptyList(),
-    compact: Boolean = false,
-    /** Times you were up in the night ([panko.core.NightWake]), minutes from onset: a mark along the awake lane. */
+    /** Times you were up in the night ([panko.core.NightWake]), minutes from onset: a mark along the top. */
     up: List<Pair<Int, Int>> = emptyList(),
 ) {
     val c = Panko.colors
     val tm = rememberTextMeasurer()
     val caption = Panko.type.caption.copy(color = c.textMuted)
-    val withHr = !compact && heartRate.size >= 2
-    val h = if (compact) 64.dp else if (withHr) 228.dp else 176.dp
-    val drawn = remember(stages) { mergeSlivers(stages) }
-    Canvas(modifier.fillMaxWidth().height(h).semantics { contentDescription = "Sleep stages through the night" }) {
-        val stages = drawn
-        if (stages.isEmpty()) return@Canvas
-        val left = if (compact) 0f else 44.dp.toPx()
-        val ticks = if (compact) 0f else 22.dp.toPx()
-        val hrBand = if (withHr) 52.dp.toPx() else 0f
-        val lanesBottom = size.height - ticks - hrBand
-        val lane = lanesBottom / 4f
-        val colW = (size.width - left) / stages.size
-        val gap = 3.dp.toPx()
-        fun row(stage: Int) = when (stage) { SleepScorer.AWAKE -> 0; SleepScorer.REM -> 1; SleepScorer.DEEP -> 3; else -> 2 }
-        fun color(stage: Int) = when (stage) { SleepScorer.AWAKE -> c.awake; SleepScorer.REM -> c.sleepRem; SleepScorer.DEEP -> c.sleepDeep; else -> c.sleepLight }
-        if (!compact) {
-            listOf("Awake", "REM", "Light", "Deep").forEachIndexed { i, s -> label(tm, s, caption, 0f, lane * i + lane / 2 - 8.dp.toPx(), center = false) }
-            for (i in 0..4) drawLine(c.outline, Offset(left, lane * i), Offset(size.width, lane * i), 1f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f)))
+    val withHr = heartRate.size >= 2
+    val drawn = remember(stages) { mergeSlivers(stages, 8) }
+    val depth = remember(drawn) { depths(drawn) }
+    Canvas(modifier.fillMaxWidth().height(if (withHr) 262.dp else 200.dp).semantics { contentDescription = "Sleep stages through the night" }) {
+        if (drawn.isEmpty()) return@Canvas
+        val left = 48.dp.toPx()
+        val ticks = 24.dp.toPx()
+        val hrBand = if (withHr) 58.dp.toPx() else 0f
+        val line = 24.dp.toPx()
+        val deepest = size.height - ticks - hrBand - line - 10.dp.toPx()
+        val colW = (size.width - left) / drawn.size
+        for ((name, d) in listOf("Light" to LIGHT_DEPTH, "REM" to REM_DEPTH, "Deep" to 1f)) {
+            drawLine(c.outline, Offset(left, line + d * deepest), Offset(size.width, line + d * deepest), 1f)
+            label(tm, name, caption, 0f, line + d * deepest - 10.dp.toPx(), center = false)
         }
-        // one block per run of a stage, joined by thin connectors
-        var i = 0
-        var prevRow = -1; var prevX = 0f
-        while (i < stages.size) {
-            var j = i
-            while (j < stages.size && stages[j] == stages[i]) j++
-            val r = row(stages[i])
-            val x0 = left + i * colW; val x1 = left + j * colW
-            if (prevRow >= 0 && prevRow != r) {
-                val y0 = lane * minOf(prevRow, r) + lane / 2; val y1 = lane * maxOf(prevRow, r) + lane / 2
-                drawLine(c.outline, Offset(prevX, y0), Offset(prevX, y1), 1.5.dp.toPx())
+        label(tm, "Awake", caption, 0f, line - 16.dp.toPx(), center = false)
+        val stops = stageStops(drawn, c)
+        val fill = androidx.compose.ui.graphics.Brush.horizontalGradient(*stops, startX = left, endX = size.width)
+        val soft = 7.dp.toPx()
+        for (k in 0 until 8) {
+            // from a little over the estimate to a little under it, fainter to fuller
+            val grow = soft * (1f - k / 3.5f)
+            val p = Path()
+            p.moveTo(left, line)
+            var i = 0
+            while (i < depth.size) { p.lineTo(left + i * colW, line + max(0f, depth[i] * deepest + grow)); i += 2 }
+            p.lineTo(size.width, line + max(0f, depth.last() * deepest + grow))
+            p.lineTo(size.width, line)
+            p.close()
+            drawPath(p, fill, alpha = SOFT_FILL[k])
+        }
+        forRuns(drawn) { from, to, stage ->
+            if (stage == SleepScorer.AWAKE) {
+                // at least 3 dp wide: a one-minute wake-up still has to be seen
+                val w = max((to - from) * colW, 3.dp.toPx())
+                drawRect(c.awake, Offset((left + (from + to) / 2f * colW - w / 2).coerceIn(left, size.width - w), line - 14.dp.toPx()), Size(w, 14.dp.toPx()))
             }
-            // at least 3 dp wide: a one-minute wake-up still has to be seen
-            val w = max(x1 - x0, 3.dp.toPx())
-            drawRoundRect(color(stages[i]), Offset(x0 - (w - (x1 - x0)) / 2, r * lane + gap), Size(w, lane - 2 * gap), CornerRadius(min(5.dp.toPx(), w / 2)))
-            prevRow = r; prevX = x1; i = j
         }
+        drawLine(c.text, Offset(left, line), Offset(size.width, line), 1.5.dp.toPx())
         for ((a, b) in up) {
-            val x0 = left + a * colW; val w = max((b - a) * colW, 4.dp.toPx())
-            drawRoundRect(c.warn, Offset(x0, 0f), Size(w, 3.dp.toPx()), CornerRadius(1.5.dp.toPx()))
+            val w = max((b - a) * colW, 4.dp.toPx())
+            drawRoundRect(c.text, Offset(left + a * colW, 0f), Size(w, 3.dp.toPx()), CornerRadius(1.5.dp.toPx()))
         }
         if (withHr) {
-            val top = lanesBottom + 12.dp.toPx(); val bottom = lanesBottom + hrBand - 4.dp.toPx()
+            val top = size.height - ticks - hrBand + 14.dp.toPx(); val bottom = size.height - ticks - 6.dp.toPx()
             val lo = heartRate.minOf { it.second }; val hi = maxOf(heartRate.maxOf { it.second }, lo + 1)
-            label(tm, "Heart", caption, 0f, (top + bottom) / 2 - 8.dp.toPx(), center = false)
+            label(tm, "Heart", caption, 0f, (top + bottom) / 2 - 10.dp.toPx(), center = false)
             val p = Path()
             heartRate.forEachIndexed { k, (m, bpm) ->
                 val x = left + m * colW
                 val y = bottom - (bpm - lo).toFloat() / (hi - lo) * (bottom - top)
                 if (k == 0) p.moveTo(x, y) else p.lineTo(x, y)
             }
-            drawPath(p, c.heart, style = Stroke(1.5.dp.toPx(), join = StrokeJoin.Round))
+            drawPath(p, c.heart, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
         }
-        val bottom = size.height - ticks
-        if (!compact) {
-            val start = Instant.ofEpochSecond(onsetUtc).atZone(zone)
-            val totalH = stages.size / 60.0
-            val step = if (totalH > 8) 2 else 1
-            var tick = start.withMinute(0).withSecond(0).plusHours(1)
-            val end = onsetUtc + stages.size * 60L
-            while (tick.toEpochSecond() < end) {
-                if (tick.hour % step == 0) {
-                    val x = left + (tick.toEpochSecond() - onsetUtc) / 60f * colW
-                    label(tm, "%02d".format(tick.hour), caption, x, bottom + 4.dp.toPx())
-                }
-                tick = tick.plusHours(1)
-            }
+        val start = Instant.ofEpochSecond(onsetUtc).atZone(zone)
+        val step = if (drawn.size > 8 * 60) 2 else 1
+        var tick = start.withMinute(0).withSecond(0).plusHours(1)
+        val end = onsetUtc + drawn.size * 60L
+        while (tick.toEpochSecond() < end) {
+            if (tick.hour % step == 0) label(tm, "%02d".format(tick.hour), caption, left + (tick.toEpochSecond() - onsetUtc) / 60f * colW, size.height - ticks + 4.dp.toPx())
+            tick = tick.plusHours(1)
         }
     }
+}
+
+private const val LIGHT_DEPTH = 0.42f
+private const val REM_DEPTH = 0.68f
+private val SOFT_FILL = floatArrayOf(0.12f, 0.16f, 0.2f, 0.28f, 0.4f, 0.55f, 0.8f, 1f)
+
+/** How low each minute hangs, 0..1, eased between stages; a wake-up pulls the shape up to the line. */
+private fun depths(stages: IntArray): FloatArray {
+    val raw = FloatArray(stages.size) { when (stages[it]) { SleepScorer.AWAKE -> 0f; SleepScorer.REM -> REM_DEPTH; SleepScorer.DEEP -> 1f; else -> LIGHT_DEPTH } }
+    // two passes of a short running mean: round shoulders, no corners
+    fun smooth(v: FloatArray) = FloatArray(v.size) { i -> var s = 0f; var n = 0; for (k in max(0, i - 5)..min(v.lastIndex, i + 5)) { s += v[k]; n++ }; s / n }
+    return if (raw.isEmpty()) raw else smooth(smooth(raw))
 }
 
 /**
@@ -395,10 +259,16 @@ internal fun nearestReading(minutes: List<Pair<Long, Int>>, spots: List<Pair<Lon
 /** The time of day under a touch at [px] on a [HeartDayChart] that is [width] wide with a [left] gutter, kept inside the day. */
 internal fun heartChartTime(dayStartUtc: Long, px: Float, left: Float, width: Float): Long =
     dayStartUtc + ((px - left) / (width - left).coerceAtLeast(1f) * 86_400f).toLong().coerceIn(0L, 86_399L)
+/** An activity on [HeartDayChart]: when it ran, its heart rate (time, bpm) and whether to shade the stretch. */
+data class HeartSpan(val fromUtc: Long, val toUtc: Long, val line: List<Pair<Long, Int>>, val band: Boolean = true)
 
 /**
  * A day of heart rate: readings as a line (broken where readings are more than 20 minutes apart), spot checks as
- * rings, and optionally your usual resting band as a soft stripe.
+ * rings, and optionally your usual resting band as a soft stripe. [moving] readings (taken while the hand moved, with
+ * nothing to stand by them) are small faint dots off the line: there to see, not to trust. [activities] are stretches
+ * whose heart rate the phone worked out from the ring's stream: a line in the activity colour, on a soft band from
+ * start to stop when [HeartSpan.band]. [phoneMoving] are single readings the phone worked out while the hand moved:
+ * dots in the same colour, which on this chart always means "worked out by the phone from the ring's signal".
  *
  * With [onExplore] the chart can be explored by touch: put a finger on it and drag sideways, and the reading nearest
  * the finger is reported and marked ([selected]) until [onExploreEnd]. A drag that starts up or down is left to the
@@ -406,7 +276,8 @@ internal fun heartChartTime(dayStartUtc: Long, px: Float, left: Float, width: Fl
  */
 @Composable
 fun HeartDayChart(dayStartUtc: Long, minutes: List<Pair<Long, Int>>, spots: List<Pair<Long, Int>>, modifier: Modifier = Modifier,
-                  restingBand: UsualRange? = null, selected: Pair<Long, Int>? = null,
+                  restingBand: UsualRange? = null, moving: List<Pair<Long, Int>> = emptyList(), activities: List<HeartSpan> = emptyList(),
+                  phoneMoving: List<Pair<Long, Int>> = emptyList(), selected: Pair<Long, Int>? = null,
                   onExplore: ((Pair<Long, Int>) -> Unit)? = null, onExploreEnd: () -> Unit = {}) {
     val data = rememberUpdatedState(Triple(dayStartUtc, minutes, spots))
     val explore = rememberUpdatedState(onExplore)
@@ -441,12 +312,13 @@ fun HeartDayChart(dayStartUtc: Long, minutes: List<Pair<Long, Int>>, spots: List
     val caption = Panko.type.caption.copy(color = c.textMuted)
     Canvas(modifier.fillMaxWidth().height(180.dp).semantics { contentDescription = "Heart rate through the day" }.then(touch)) {
         val left = 30.dp.toPx(); val bottom = size.height - 20.dp.toPx(); val top = 6.dp.toPx()
-        val all = minutes.map { it.second } + spots.map { it.second } + listOfNotNull(restingBand?.low?.toInt())
+        val all = minutes.map { it.second } + spots.map { it.second } + moving.map { it.second } + activities.flatMap { a -> a.line.map { it.second } } + phoneMoving.map { it.second } +
+            listOfNotNull(restingBand?.low?.toInt())
         val lo = ((all.minOrNull() ?: 50) - 8).coerceAtLeast(30) / 10 * 10
         val hi = ((all.maxOrNull() ?: 110) + 12) / 10 * 10
         fun x(t: Long) = left + (t - dayStartUtc) / 86_400f * (size.width - left)
         fun y(b: Number) = bottom - (b.toFloat() - lo) / (hi - lo) * (bottom - top)
-        restingBand?.let { drawRect(c.ready.copy(alpha = if (c.isDark) 0.14f else 0.22f), Offset(left, y(it.high)), Size(size.width - left, y(it.low) - y(it.high))) }
+        restingBand?.let { drawRect(c.usual.copy(alpha = 0.4f), Offset(left, y(it.high)), Size(size.width - left, y(it.low) - y(it.high))) }
         var g = lo
         while (g <= hi) {
             drawLine(c.outline, Offset(left, y(g)), Offset(size.width, y(g)), 1f)
@@ -454,6 +326,22 @@ fun HeartDayChart(dayStartUtc: Long, minutes: List<Pair<Long, Int>>, spots: List
             g += 20
         }
         for (hh in listOf(0, 6, 12, 18)) label(tm, "%02d".format(hh), caption, x(dayStartUtc + hh * 3600L), bottom + 4.dp.toPx())
+        for (a in activities) {
+            val x0 = x(a.fromUtc.coerceAtLeast(dayStartUtc)); val x1 = x(a.toUtc.coerceAtMost(dayStartUtc + 86_400))
+            if (a.band) drawRect(c.accent.copy(alpha = if (c.isDark) 0.16f else 0.12f), Offset(x0, top), Size((x1 - x0).coerceAtLeast(2.dp.toPx()), bottom - top))
+            var seg = Path(); var open = false; var last = 0L
+            for ((t, b) in a.line) {
+                if (!open || t - last > 3 * 60) { if (open) drawPath(seg, c.accent, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)); seg = Path(); seg.moveTo(x(t), y(b)); open = true }
+                else seg.lineTo(x(t), y(b))
+                last = t
+                // a minute on its own would draw nothing as a line
+                drawCircle(c.accent, 1.dp.toPx(), Offset(x(t), y(b)))
+            }
+            if (open) drawPath(seg, c.accent, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        for ((t, b) in phoneMoving) drawCircle(c.accent, 2.5.dp.toPx(), Offset(x(t), y(b)))
+        // under the line, so a trusted reading is never covered by one that isn't
+        for ((t, b) in moving) drawCircle(c.heart.copy(alpha = if (c.isDark) 0.45f else 0.75f), 2.dp.toPx(), Offset(x(t), y(b)))
         var path = Path(); var started = false; var prevT = 0L
         for ((t, b) in minutes) {
             if (!started || t - prevT > 20 * 60) { if (started) drawPath(path, c.heart, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)); path = Path(); path.moveTo(x(t), y(b)); started = true }
@@ -464,7 +352,7 @@ fun HeartDayChart(dayStartUtc: Long, minutes: List<Pair<Long, Int>>, spots: List
         if (minutes.size < 40) for ((t, b) in minutes) drawCircle(c.heart, 2.5.dp.toPx(), Offset(x(t), y(b)))
         // spot checks sit on a knocked-out disc, so they read above the line instead of getting lost in it
         for ((t, b) in spots) {
-            drawCircle(c.surface, 7.dp.toPx(), Offset(x(t), y(b)))
+            drawCircle(c.background, 7.dp.toPx(), Offset(x(t), y(b)))
             drawCircle(c.heart, 5.dp.toPx(), Offset(x(t), y(b)), style = Stroke(2.5.dp.toPx()))
         }
         // the reading being explored: a hairline down to the time axis and a dot on the reading itself
@@ -535,7 +423,7 @@ fun TrendLine(values: List<Int?>, color: Color, modifier: Modifier = Modifier, b
         val hi = (kotlin.math.ceil(rawHi / step) * step).toFloat()
         fun x(i: Int) = left + i * (right - left) / max(1, values.size - 1)
         fun y(v: Number) = bottom - (v.toFloat() - lo) / (hi - lo) * (bottom - top)
-        band?.let { drawRoundRect(c.ready.copy(alpha = if (c.isDark) 0.16f else 0.24f), Offset(left, y(it.high)), Size(right - left, y(it.low) - y(it.high)), CornerRadius(6.dp.toPx())) }
+        band?.let { drawRoundRect(c.usual.copy(alpha = 0.4f), Offset(left, y(it.high)), Size(right - left, y(it.low) - y(it.high)), CornerRadius(6.dp.toPx())) }
         startLabel?.let { label(tm, it, caption, left, bottom + 6.dp.toPx(), center = false) }
         endLabel?.let { val m = tm.measure(it, caption); drawText(m, topLeft = Offset(size.width - m.size.width, bottom + 6.dp.toPx())) }
         var g = lo.toInt()
@@ -606,24 +494,21 @@ fun LegendDot(color: Color, text: String, hollow: Boolean = false) {
     }
 }
 
-/** Contributor: name, the measured value, its score out of 100, and a bar of that score in the metric's colour. */
+/** One part of a score: its name and points, how much it counts, what was measured, and a bar of the points. */
 @Composable
 fun ContributorRow(name: String, value: Int?, detail: String, color: Color, weightPct: Int? = null) {
     val c = Panko.colors
     Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
         contentDescription = "$name ${value?.let { "$it out of 100" } ?: "not known"}, $detail" }) {
         androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth()) {
-            Text(name, style = Panko.type.label, color = c.text)
-            // how much this part counts towards the score, so the parts can be added up
-            if (weightPct != null) Text("  counts $weightPct%", style = Panko.type.caption, color = c.textFaint)
-            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-            Text(detail, style = Panko.type.caption, color = c.textMuted)
-            // the part's own score, so the bar can be read as a number too
-            Text(value?.toString() ?: "–", style = Panko.type.label.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                color = c.text, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.width(32.dp))
+            Text(name, style = Panko.type.bodyStrong, color = c.text, modifier = Modifier.weight(1f).alignByBaseline())
+            // the points, then how much they count, so the parts can be added up
+            Text(value?.toString() ?: "–", style = Panko.type.numberSmall, color = c.text, modifier = Modifier.alignByBaseline())
+            if (weightPct != null) Text(" × $weightPct%", style = Panko.type.caption, color = c.textMuted, modifier = Modifier.alignByBaseline())
         }
+        Text(detail, style = Panko.type.caption, color = c.textMuted)
         androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
-        // the score's own colour: how full the bar is says how much this part gives; unknown parts stay empty
+        // unknown parts stay empty
         ProgressBar((value ?: 0) / 100f, color, height = 6.dp)
     }
 }

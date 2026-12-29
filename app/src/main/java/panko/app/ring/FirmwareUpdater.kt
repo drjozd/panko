@@ -154,6 +154,15 @@ class FirmwareUpdater(
         abortOnRing()
         finish(false, FirmwareUpdate.Phase.CANCELLED, "Stopped. The ring keeps the firmware it had.")
     }
+    /**
+     * Ends an update that can't go on because Panko itself failed ([why], in plain words). Like [cancel], it does
+     * nothing once the ring has been told to install.
+     */
+    fun abort(why: String) {
+        if (ended || run?.rebootSent == true) return
+        abortOnRing()
+        fail("$why Nothing was installed: the ring keeps the firmware it had.")
+    }
 
     // ---- connection ---------------------------------------------------------------------------
 

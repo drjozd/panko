@@ -8,4 +8,5 @@
     </style>
     <color name="bg">#F6F2EB</color>
     <color name="icon_bg">#161214</color>
+    <color name="icon_bg_dev">#0E1A24</color>
 </resources>

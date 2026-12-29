@@ -113,18 +113,65 @@ class Db(ctx: Context, name: String = NAME, private val historyComplete: () -> L
 
     override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
 
-    /** Tables made on open rather than by version: the motion recorder's takes ([MotionStore]). */
-    override fun onOpen(db: SQLiteDatabase) { MotionStore.create(db) }
+    /** Tables made on open rather than by version: workouts. */
+    override fun onOpen(db: SQLiteDatabase) { createWorkouts(db); createReferenceHeart(db) }
+
+    // ---- workouts ([panko.core.Workout]): made on open, so the version stays ----
+
+    /** Heart rate from a watch or chest strap worn beside the ring ([panko.app.ring.ReferenceHeart]): phone time in ms, value, device. */
+    private fun createReferenceHeart(d: SQLiteDatabase) {
+        if (d.isReadOnly) return
+        d.execSQL("CREATE TABLE IF NOT EXISTS ref_hr (t INTEGER PRIMARY KEY, bpm INTEGER NOT NULL, src TEXT)")
+    }
+
+    fun putReferenceHeart(tMs: Long, bpm: Int, source: String?) {
+        writableDatabase.insertWithOnConflict("ref_hr", null, ContentValues().apply { put("t", tMs); put("bpm", bpm); put("src", source) }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun createWorkouts(d: SQLiteDatabase) {
+        if (d.isReadOnly) return
+        d.execSQL("CREATE TABLE IF NOT EXISTS workout (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, t_end INTEGER NOT NULL, " +
+            "kind TEXT NOT NULL, steps INTEGER NOT NULL, points TEXT NOT NULL)")
+    }
+
+    override fun putWorkout(w: panko.core.Workout.Record) {
+        writableDatabase.insert("workout", null, ContentValues().apply {
+            put("t", w.startUtc); put("t_end", w.endUtc); put("kind", w.kind.name); put("steps", w.steps); put("points", panko.core.Workout.encode(w.points))
+        })
+    }
+
+    /** The latest workouts, newest first. */
+    fun workouts(limit: Int = 20): List<panko.core.Workout.Record> =
+        workoutRows("SELECT id, t, t_end, kind, steps, points FROM workout ORDER BY t DESC LIMIT ?", arrayOf(limit.toString()))
+
+    override fun workouts(fromUtc: Long, toUtc: Long): List<panko.core.Workout.Record> =
+        workoutRows("SELECT id, t, t_end, kind, steps, points FROM workout WHERE t < ? AND t_end > ? ORDER BY t", arrayOf(toUtc.toString(), fromUtc.toString()))
+
+    private fun workoutRows(sql: String, args: Array<String>): List<panko.core.Workout.Record> {
+        val out = ArrayList<panko.core.Workout.Record>()
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                val kind = panko.core.Workout.Kind.entries.firstOrNull { it.name == c.getString(3) } ?: panko.core.Workout.Kind.OTHER
+                out += panko.core.Workout.Record(c.getLong(0), kind, c.getLong(1), c.getLong(2), panko.core.Workout.decode(c.getString(5)), c.getInt(4))
+            }
+        }
+        return out
+    }
 
     // ---- writes ----------------------------------------------------------------------------
 
+    // The two debug logs never throw: they are written from error handlers all over the app, and a full disk or a
+    // database closed for a restart must not turn "note what went wrong" into a second failure.
+
     override fun raw(dir: String, hex: String, tMs: Long) {
-        writableDatabase.insert("raw", null, ContentValues().apply { put("t", tMs); put("dir", dir); put("hex", hex) })
+        try { writableDatabase.insert("raw", null, ContentValues().apply { put("t", tMs); put("dir", dir); put("hex", hex) }) }
+        catch (e: Exception) { android.util.Log.w("Panko", "Packet not logged: ${e.javaClass.simpleName}: ${e.message}") }
     }
 
     override fun log(msg: String) {
         android.util.Log.i("Panko", msg)
-        writableDatabase.insert("log", null, ContentValues().apply { put("t", System.currentTimeMillis()); put("msg", msg) })
+        try { writableDatabase.insert("log", null, ContentValues().apply { put("t", System.currentTimeMillis()); put("msg", msg) }) }
+        catch (e: Exception) { android.util.Log.w("Panko", "Event not logged: ${e.javaClass.simpleName}: ${e.message}") }
     }
 
     /**
@@ -227,8 +274,8 @@ class Db(ctx: Context, name: String = NAME, private val historyComplete: () -> L
         val db = writableDatabase
         db.beginTransaction()
         try {
-            for (t in listOf("raw", "minute", "reading", "daily", "tag", "manual", "night_edit", "not_worn", "log")) db.delete(t, null, null)
-            MotionStore.create(db); db.delete(MotionStore.TABLE, null, null)
+            for (t in listOf("raw", "minute", "reading", "daily", "tag", "manual", "night_edit", "not_worn", "workout", "log")) db.delete(t, null, null)
+            db.execSQL("DROP TABLE IF EXISTS motion_take")   // takes of the old motion recorder (spells, removed)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }

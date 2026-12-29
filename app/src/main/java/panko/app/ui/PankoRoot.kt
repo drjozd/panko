@@ -16,6 +16,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import panko.app.ui.components.LoopPart
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,10 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,7 +48,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -65,10 +61,8 @@ import panko.app.ui.components.TimeDialPicker
 import panko.app.ui.components.ChoiceDialog
 import panko.app.ui.components.ConfirmDialog
 import panko.app.ui.components.InfoDialog
-import panko.app.ui.components.NumberDialog
 import panko.app.ui.components.ProfileDialog
 import panko.app.ui.components.TextDialog
-import panko.app.ui.components.TimeDialog
 import panko.app.ui.screens.ActivityActions
 import panko.app.ui.screens.ActivityScreen
 import panko.app.ui.screens.CalibrationScreen
@@ -79,7 +73,6 @@ import panko.app.ui.screens.GestureActions
 import panko.app.ui.screens.GesturesScreen
 import panko.app.ui.screens.HeartActions
 import panko.app.ui.screens.HeartScreen
-import panko.app.ui.screens.ReadySheet
 import panko.app.ui.screens.RingActions
 import panko.app.ui.screens.RingScreen
 import panko.app.ui.screens.FirmwareScreen
@@ -93,16 +86,16 @@ import panko.app.ui.theme.Panko
 import java.time.LocalDate
 import java.time.ZoneId
 
-enum class Tab(val label: String, val icon: Int, val iconSelected: Int) {
+enum class Tab(val label: String, val icon: Int, val iconSelected: Int, /** Where on the ring this tab lives; null when it isn't on it. */ val part: LoopPart? = null) {
     TODAY("Today", R.drawable.ic_sunny, R.drawable.ic_sunny_fill),
-    SLEEP("Sleep", R.drawable.ic_bedtime, R.drawable.ic_bedtime_fill),
-    ACTIVITY("Activity", R.drawable.ic_directions_walk, R.drawable.ic_directions_walk_fill),
-    BODY("Body", R.drawable.ic_favorite, R.drawable.ic_favorite_fill),
+    SLEEP("Sleep", R.drawable.ic_bedtime, R.drawable.ic_bedtime_fill, LoopPart.SLEEP),
+    ACTIVITY("Activity", R.drawable.ic_directions_walk, R.drawable.ic_directions_walk_fill, LoopPart.STEPS),
+    BODY("Body", R.drawable.ic_favorite, R.drawable.ic_favorite_fill, LoopPart.HEART),
     GESTURES("Gestures", R.drawable.ic_back_hand, R.drawable.ic_back_hand_fill),
 }
 
 /** Full-screen pages that open over the tabs: the ring (from Today's status pill) and Settings (Today's gear). */
-enum class Page { RING, CALIBRATION, SETTINGS, DEVELOPER, FIRMWARE, TRAINER, MOTION_RECORDER }
+enum class Page { RING, CALIBRATION, SETTINGS, DEVELOPER, FIRMWARE, TRAINER }
 
 /** The dialogs the root can show; one at a time. */
 private sealed class Dialog {
@@ -110,6 +103,8 @@ private sealed class Dialog {
     object Profile : Dialog()
     object CustomTag : Dialog()
     object EnterAddress : Dialog()
+    object NameRing : Dialog()
+    object ColourRing : Dialog()
     object ConfirmDelete : Dialog()
     object ConfirmClearLogs : Dialog()
     class RemoteHosts(val devices: List<Pair<String, String>>) : Dialog()
@@ -128,7 +123,6 @@ private sealed class Dialog {
 fun PankoRoot(vm: MainViewModel) {
     val st by vm.settings.collectAsStateWithLifecycle()
     androidx.compose.runtime.CompositionLocalProvider(
-        panko.app.ui.components.LocalRingStyle provides panko.app.ui.components.RingStyle.of(st.ringStyle),
     ) { PankoContent(vm) }
 }
 
@@ -144,6 +138,9 @@ private fun PankoContent(vm: MainViewModel) {
     val zone = ZoneId.systemDefault()
     val screens by vm.screens.collectAsStateWithLifecycle()
     val live by vm.live.collectAsStateWithLifecycle()
+    val workouts by vm.workouts.collectAsStateWithLifecycle()
+    var continuous by remember { mutableStateOf(vm.prefs.continuousHeart) }
+    val referenceHeart by vm.referenceHeart.collectAsStateWithLifecycle()
     val firmware by vm.firmware.collectAsStateWithLifecycle()
     val pulse = vm.pulse.collectAsStateWithLifecycle()   // read only where it is drawn
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -158,7 +155,7 @@ private fun PankoContent(vm: MainViewModel) {
     var tab by rememberSaveable { mutableStateOf(Tab.TODAY) }
     var page by rememberSaveable { mutableStateOf<Page?>(null) }
     var dialog by remember { mutableStateOf<Dialog?>(null) }
-    var showReady by remember { mutableStateOf(false) }
+    val ringStage = remember { panko.app.ui.components.RingStage() }
     var showTags by remember { mutableStateOf(false) }
     /** The reading sheet is open, on this kind. */
     var addReading by remember { mutableStateOf<panko.core.ManualReading.Kind?>(null) }
@@ -245,16 +242,6 @@ private fun PankoContent(vm: MainViewModel) {
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) scope.launch { toast(vm.export(uri)) }
     }
-    // Gestures › Spells › Record moves: every take as one CSV
-    val motionStore = remember { panko.app.data.MotionStore((ctx.applicationContext as panko.app.PankoApp).db) }
-    val motionCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        if (uri != null) scope.launch {
-            toast(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { ctx.contentResolver.openOutputStream(uri)?.use { it.write(panko.core.MotionClip.csv(motionStore.all()).toByteArray()) } }
-                    .fold({ "Takes exported" }, { "Couldn't export the takes: ${it.message}" })
-            })
-        }
-    }
     // Health Connect asks for its own permissions on its own screen; what comes back is what you allowed
     val healthConnectLauncher = rememberLauncherForActivityResult(panko.app.data.HealthConnectSync.permissionContract()) { _ ->
         scope.launch { toast(vm.setHealthConnect(true)) }
@@ -268,7 +255,9 @@ private fun PankoContent(vm: MainViewModel) {
         connect = vm::reconnect,
         disconnect = { vm.disconnect() },
         forget = vm::forget,
-        sync = { vm.syncWeek() },
+        nameRing = { dialog = Dialog.NameRing },
+        colourRing = { dialog = Dialog.ColourRing },
+        sync = { vm.sync() },
         findRing = { finding = true; finder.start(); vm.setFinding(true) },
         openGestures = { page = null; tab = Tab.GESTURES },
         edit = { dialog = Dialog.Edit(it) },
@@ -345,8 +334,7 @@ private fun PankoContent(vm: MainViewModel) {
     )
 
     FestiveOverlay()
-    PankoScaffold(tab, showNav = page == null, onTab = { tab = it },
-        onAdd = if (settings.hasRing && screens.today != null) ({ showTags = true }) else null) {
+    PankoScaffold(tab, showNav = page == null, onTab = { tab = it }) {
         AnimatedContent(page, label = "page", transitionSpec = {
             (slideInHorizontally { it / 6 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 6 } + fadeOut())
         }) { p ->
@@ -383,18 +371,6 @@ private fun PankoContent(vm: MainViewModel) {
                         },
                         onClose = { page = null })
                 }
-                Page.MOTION_RECORDER -> {
-                    // the ring streams 50 a second while you record, gestures quiet, as in calibration
-                    DisposableEffect(Unit) {
-                        vm.setRecordingMoves(true)
-                        onDispose { vm.setRecordingMoves(false) }
-                    }
-                    panko.app.ui.screens.MotionRecorderScreen(vm.samples, motionStore, live.connected, settings.flickFit,
-                        onKeepAlive = { vm.setRecordingMoves(true) },
-                        onSaveFit = { f -> vm.updateSpells { flickFit = f.encode() } },
-                        onExport = { motionCsvLauncher.launch("panko-motion-takes.csv") },
-                        onBack = { page = null })
-                }
                 Page.SETTINGS -> SettingsScreen(settings, stored, ringActions.copy(back = { page = null }), settingsList, storage = storage,
                     version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() })
                 Page.FIRMWARE -> FirmwareScreen(firmware, FirmwareActions(
@@ -405,16 +381,17 @@ private fun PankoContent(vm: MainViewModel) {
                     back = { page = Page.RING },
                 ))
                 Page.DEVELOPER -> DeveloperPage(vm, back = { page = Page.SETTINGS }, onRisky = { dialog = Dialog.ConfirmRisky(it) })
-                null -> AnimatedContent(tab, label = "tab", transitionSpec = { fadeIn() togetherWith fadeOut() }) { t ->
+                null -> panko.app.ui.components.DropTabs(tab, Tab.entries, ringStage, isRing = { it == Tab.TODAY }, partOf = { it.part },
+                    dock = { (it.ordinal + 0.5f) / Tab.entries.size }) { t, shown ->
+                    // a page kept behind another one follows none of these until it is back
+                    val live = panko.app.ui.components.whileShown(shown) { live }
+                    val screens = panko.app.ui.components.whileShown(shown) { screens }
                     when (t) {
                 Tab.GESTURES -> GesturesScreen(settings, live, accessibilityOn, GestureActions(
                     back = { tab = Tab.TODAY },
                     setOn = vm::setGestures,
                     calibrate = { if (live.connected) page = Page.CALIBRATION else toast("Connect the ring first") },
                     practice = { if (live.connected) page = Page.TRAINER else toast("Connect the ring first") },
-                    recordMoves = { page = Page.MOTION_RECORDER },
-                    setSpellsOn = { v -> vm.updateSpells { spellsOn = v } },
-                    saveSpells = { list -> vm.updateSpells { spells = list } },
                     setAction = { cmd, id -> vm.changeSetting { setAction(cmd, id) } },
                     setStreamRate = vm::setStreamRate,
                     setEnterPct = { v -> vm.updateGestureTuning { prefs.enterPct = v } },
@@ -455,17 +432,16 @@ private fun PankoContent(vm: MainViewModel) {
                             openActivity = { vm.showToday(DayScreen.ACTIVITY); tab = Tab.ACTIVITY },
                             openRing = { ringFromSettings = false; page = Page.RING },
                             openSettings = { page = Page.SETTINGS },
-                            openGestures = { tab = Tab.GESTURES },
                             findRing = { scanning = true; scanner.start() },
                             setRestMode = { v -> vm.changeSetting { restMode = v } },
-                            openReady = { showReady = true },
+                            whyReady = { why = false to today }, resetTuning = vm::resetTuning, openTags = { showTags = true },
                             explainHistory = { dialog = Dialog.HistoryHelp },
                             sync = { if (live.connected) vm.sync() else toast("The ring isn't connected") },
                             addTag = vm::addTag, removeTag = vm::removeTag, customTag = { dialog = Dialog.CustomTag },
                             trySimulated = { dialog = Dialog.ConfirmDemo(true) },
                             setUpProfile = { dialog = Dialog.Profile },
                             setName = { dialog = Dialog.Edit(Field.NAME) },
-                        ), hasRing = settings.hasRing, profileComplete = settings.user.profileComplete, userName = settings.user.name)
+                        ), hasRing = settings.hasRing, profileComplete = settings.user.profileComplete, userName = settings.user.name, stage = ringStage)
                         Tab.SLEEP -> SleepScreen(screens.sleep, today, zone,
                             onPrevious = { screens.sleep?.let { vm.stepDay(DayScreen.SLEEP, it.date, -1) } },
                             onNext = { screens.sleep?.let { vm.stepDay(DayScreen.SLEEP, it.date, 1) } },
@@ -481,7 +457,10 @@ private fun PankoContent(vm: MainViewModel) {
                                 next = { screens.activity?.let { vm.stepDay(DayScreen.ACTIVITY, it.date, 1) } },
                                 setNudges = { v -> vm.changeSetting { nudgesSet = v } },
                                 trends = { showTrends = true },
-                            ))
+                            ), workout = panko.app.ui.screens.WorkoutUi(live.workout, live.connected && !live.onCharger, workouts,
+                                panko.core.Workout.maxHeartRate(settings.user.age ?: 30), { k -> vm.startWorkout(k) }, { vm.stopWorkout() },
+                                referenceBpm = referenceHeart.bpm?.takeIf { System.currentTimeMillis() - referenceHeart.atMs < 10_000 },
+                                continuous = continuous, setContinuous = { vm.prefs.continuousHeart = it; continuous = it }))
                         Tab.BODY -> HeartScreen(screens.heart, live, today, zone, settings.user.batteryGuard, HeartActions(
                             previous = { screens.heart?.let { vm.stepDay(DayScreen.HEART, it.date, -1) } },
                             next = { screens.heart?.let { vm.stepDay(DayScreen.HEART, it.date, 1) } },
@@ -502,13 +481,11 @@ private fun PankoContent(vm: MainViewModel) {
     // ---- sheets and dialogs ----------------------------------------------------------------
 
     firmwareOffer?.let { o ->
-        if (page != Page.FIRMWARE && dialog == null && !scanning && !finding && !showTags && !showReady && addReading == null)
+        if (page != Page.FIRMWARE && dialog == null && !scanning && !finding && !showTags && addReading == null)
             panko.app.ui.screens.FirmwareOfferSheet(o.image.label, o.from, o.image.bytes.size / 1024, o.notes,
                 onInstall = { lastFirmware = o.image; vm.installOfferedFirmware(o.image); page = Page.FIRMWARE },
-                onLater = { vm.installFirmwareLater(o.image) })
+                onLater = { vm.installFirmwareLater(o.image) }, colour = settings.ringColour)
     }
-    if (showReady) screens.today?.ready?.let { ReadySheet(it, { showReady = false }, onWhy = { showReady = false; why = false to today },
-        tuning = screens.today?.tuning, onResetTuning = { vm.resetTuning() }) }
     why?.let { (sleep, date) ->
         panko.app.ui.screens.ScoreWhySheet(if (sleep) "Sleep" else "Ready", load = { vm.why(date, sleep) }, onDismiss = { why = null })
     }
@@ -562,9 +539,9 @@ private fun PankoContent(vm: MainViewModel) {
             onReading = { showTags = false; addReading = panko.core.ManualReading.Kind.TEMPERATURE })
     }
     if (scanning) ScanSheet(scanState,
-        onChoose = { f -> scanner.stop(); scanning = false; vm.connectTo(f.address, f.name); toast("Connecting to ${f.model?.label ?: f.name}…") },
+        onChoose = { f -> scanner.stop(); scanning = false; vm.connectTo(f.address, f.name); toast("Connecting to ${panko.core.RingNames.of(settings.ringNames, f.address) ?: f.model?.label ?: f.name}…") },
         onEnterAddress = { dialog = Dialog.EnterAddress }, onRetry = { scanner.start() },
-        onDismiss = { scanner.stop(); scanning = false })
+        onDismiss = { scanner.stop(); scanning = false }, names = settings.ringNames)
 
     if (finding) FindRingSheet(findState,
         lastSeen = live.lastSyncUtc.takeIf { it > 0 }?.let { Format.ago(it, nowUtc) },
@@ -585,6 +562,19 @@ private fun PankoContent(vm: MainViewModel) {
             val err = vm.connectToTyped(raw)
             if (err != null) toast(err) else { close(); scanner.stop(); scanning = false }
         }, onDismiss = close)
+        // saving it empty takes the name away again
+        Dialog.NameRing -> settings.ringAddress?.let { address ->
+            TextDialog("Name this ring", "e.g. Everyday, Spare", initial = settings.ringNickname ?: "", confirm = "Save",
+                maxLength = panko.core.RingNames.MAX, onSave = { name ->
+                    vm.changeSetting { nameRing(address, name) }; close()
+                    toast(panko.core.RingNames.clean(name)?.let { "This ring is now \"$it\"" } ?: "Name removed")
+                }, onDismiss = close)
+        } ?: close()
+        Dialog.ColourRing -> settings.ringAddress?.let { address ->
+            val all = panko.core.RingCatalog.Colour.entries
+            ChoiceDialog("Ring colour", all.map { it.label.replaceFirstChar { ch -> ch.uppercase() } }, all.indexOf(settings.ringColour),
+                { i -> vm.changeSetting { colourRing(address, all[i]) }; close() }, close)
+        } ?: close()
         is Dialog.RemoteHosts -> ChoiceDialog("Connect the remote to", d.devices.map { it.second }, -1,
             { i -> close(); if (!vm.connectRemote(d.devices[i].first)) toast("Couldn't start the connection") }, close)
         Dialog.ConfirmClearLogs -> ClearLogsDialog(storage?.oldestPacketMs, onClear = { day -> close(); vm.clearLogs(day); toast("Logs cleared through ${Format.longDate(day)}") }, onDismiss = close)
@@ -603,7 +593,7 @@ private fun PankoContent(vm: MainViewModel) {
             onConfirm = { vm.sendConfirmed(d.packet); close() }, onDismiss = close)
         is Dialog.ConfirmFirmware -> {
             val img = d.image
-            val now = live.firmware?.let { panko.core.FirmwareImage.ringNumber(it) }
+            val now = live.firmwareNumber
             val notes = buildList {
                 if (now == img.number) add("The ring already runs this version.")
                 else if (now != null && now > img.number && img.isPanko) add("This is older than what the ring runs now.")
@@ -654,24 +644,21 @@ private fun PankoContent(vm: MainViewModel) {
 
 /**
  * The frame every tab shares: the page runs edge to edge and the navigation floats over its bottom as a pill
- * (hidden on full-screen pages). Pages leave room for it themselves ([panko.app.ui.components.floatingNavClearance]),
+ * (hidden on full-screen pages). Pages leave room for it themselves ([panko.app.ui.components.bottomNavClearance]),
  * so cards scroll under it instead of being cut off by a bar.
  */
 @Composable
-fun PankoScaffold(tab: Tab, showNav: Boolean, onTab: (Tab) -> Unit, onAdd: (() -> Unit)? = null, content: @Composable () -> Unit) {
+fun PankoScaffold(tab: Tab, showNav: Boolean, onTab: (Tab) -> Unit, content: @Composable () -> Unit) {
     val c = Panko.colors
     Scaffold(containerColor = c.background) { padding ->
-        // Today's sky runs up under the status bar; every other page starts below it
         val dir = androidx.compose.ui.platform.LocalLayoutDirection.current
-        val top = if (tab == Tab.TODAY && showNav) 0.dp else padding.calculateTopPadding()
         Box(Modifier.fillMaxSize().background(c.background).padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir),
-            top = top, bottom = if (showNav) 0.dp else padding.calculateBottomPadding())) {
+            top = padding.calculateTopPadding(), bottom = if (showNav) 0.dp else padding.calculateBottomPadding())) {
             content()
-            if (showNav) panko.app.ui.components.FloatingNav(
-                Tab.values().map { panko.app.ui.components.NavItem(it.label, it.icon, it.iconSelected) }, tab.ordinal, { onTab(Tab.values()[it]) },
-                Modifier.align(androidx.compose.ui.Alignment.BottomCenter),
-                action = if (tab == Tab.TODAY && onAdd != null) panko.app.ui.components.NavItem("Add a tag", R.drawable.ic_add, R.drawable.ic_add) else null,
-                onAction = onAdd ?: {})
+            if (showNav) panko.app.ui.components.BottomNav(
+                Tab.values().map { panko.app.ui.components.NavItem(it.label, it.icon, it.iconSelected, when (it.part) {
+                    LoopPart.SLEEP -> c.sleep; LoopPart.HEART -> c.heart; LoopPart.STEPS -> c.accent; null -> c.text }) },
+                tab.ordinal, { onTab(Tab.values()[it]) }, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
         }
     }
 }
@@ -688,9 +675,19 @@ private fun DeveloperPage(vm: MainViewModel, back: () -> Unit, onRisky: (ByteArr
     LaunchedEffect(Unit) {
         while (true) { kotlinx.coroutines.delay(3000); log = vm.developerLog().second }
     }
-    val spot = vm.live.collectAsState().value.spot
-    DeveloperScreen(packets, log, recording = spot?.takeIf { it.running && it.message.startsWith("Recording pulse") }?.message,
-        actions = DeveloperActions(back = back, recordPulse = { vm.recordPulse() }, markPulse = { vm.markPulse() },
+    val liveNow = vm.live.collectAsState().value
+    val spot = liveNow.spot
+    val reference by vm.referenceHeart.collectAsStateWithLifecycle()
+    val day = liveNow.workout?.takeIf { it.running && it.kind == panko.core.Workout.Kind.DAY }?.let { w ->
+        w.message.ifEmpty { (if (w.held) "Last sure value " else "Heart rate ") + (w.bpm ?: "–") + (if (w.moving) " · hand moving" else " · hand still") +
+            (if (w.sun) " · new method: light on the sensor" else w.newBpm?.let { " · new method $it" + if (w.newSure) "" else " (not sure)" } ?: "") }
+    }
+    var movingReadings by remember { mutableStateOf(vm.prefs.movingReadings) }
+    DeveloperScreen(packets, log, movingReadings = movingReadings, recording = spot?.takeIf { it.running && it.message.startsWith("Recording pulse") }?.message, reference = reference, day = day,
+        dayNote = liveNow.workout?.takeIf { !it.running && it.kind == panko.core.Workout.Kind.DAY }?.message?.takeIf { it.isNotEmpty() },
+        actions = DeveloperActions(back = back, setMovingReadings = { vm.prefs.movingReadings = it; movingReadings = it }, markActivity = { vm.markActivity(it) }, recordPulse = { vm.recordPulse() }, markPulse = { vm.markPulse() },
+            // The testing tools (ring position test, a reference watch or strap, all-day recording) stay off this page in
+            // release builds: leave watchPosition, toggleReference and recordDay unset and their cards don't show.
         send = { text ->
             when (val r = vm.sendRaw(text)) {
                 MainViewModel.RawResult.Sent -> null
@@ -708,8 +705,6 @@ private fun EditDialog(f: Field, vm: MainViewModel, close: () -> Unit) {
     when (f) {
         Field.THEME -> ChoiceDialog("Theme", listOf("Same as phone", "Light", "Dark"), listOf("SYSTEM", "LIGHT", "DARK").indexOf(p.theme).coerceAtLeast(0),
             { i -> p.theme = listOf("SYSTEM", "LIGHT", "DARK")[i]; close() }, close)
-        Field.RING_STYLE -> panko.app.ui.components.RingStyleDialog(panko.app.ui.components.RingStyle.of(p.ringStyle),
-            { st -> p.ringStyle = st.name; close() }, close)
         Field.NAME -> TextDialog("Your name", "e.g. Sam", initial = p.userName ?: "", confirm = "Save",
             onSave = { v -> p.userName = v; close() }, onDismiss = close)
         Field.AGE -> DialPicker("Age", null, (5..110).map { "$it" }, p.ageOrDefault - 5, "years", { i -> ring { p.age = 5 + i } }, close)

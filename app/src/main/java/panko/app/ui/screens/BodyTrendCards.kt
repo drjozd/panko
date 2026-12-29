@@ -42,7 +42,7 @@ fun HrvStatusCard(r: HrvStatus.Result) {
             val fmt = DateTimeFormatter.ofPattern("d MMM")
             val tm = rememberTextMeasurer()
             val caption = Panko.type.caption.copy(color = c.textMuted)
-            val bandColor = c.ready.copy(alpha = if (c.isDark) 0.16f else 0.24f)
+            val bandColor = c.usual.copy(alpha = 0.4f)
             Canvas(Modifier.fillMaxWidth().height(130.dp).semantics {
                 contentDescription = "Variability, 7-night average against your usual band, last ${days.size} days"
             }) {

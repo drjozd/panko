@@ -74,7 +74,7 @@ fun latencyLine(min: Int): String = (if (min < 5) "Under 5 minutes" else "About 
 fun CardioCard(r: CardioFitness.Result?) {
     val c = Panko.colors
     PankoCard {
-        CardTitle("Cardio fitness", trailing = "Estimate")
+        CardTitle("Cardio fitness", kind = panko.app.ui.components.Kind.ESTIMATED)
         Spacer(Modifier.height(Space.m))
         if (r == null) {
             Text("Appears after ${CardioFitness.MIN_NIGHTS} nights with the ring on in two weeks.", style = Panko.type.body, color = c.textMuted)

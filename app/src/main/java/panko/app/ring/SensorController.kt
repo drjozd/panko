@@ -34,10 +34,6 @@ interface SensorPrefs {
     fun dialActions(): Pair<String, String>? = null
     fun action(cmd: PoseEngine.Command): String
     fun applyTo(engine: PoseEngine)
-    /** Spells (Gestures › Spells): off by default. With it on, the stream runs at 50 a second while gestures are live. */
-    val spellsOn: Boolean get() = false
-    fun spellBook(): List<panko.core.SpellEngine.Spell> = emptyList()
-    fun flickFitNow(): panko.core.FlickTuner.Fit? = null
 }
 
 class SensorController(
@@ -63,8 +59,6 @@ class SensorController(
     private val onHandled: (String) -> Unit = {},
     /** Accelerometer samples (g) from a short look while docked. */
     private val onDockProbe: (List<Vec3>) -> Unit = {},
-    /** Runs a spell's action ([SpellCaster]); null = no spells (tests). */
-    private val runSpell: ((panko.core.SpellEngine.Spell) -> Unit)? = null,
 ) : SensorHooks {
     companion object {
         /** Two knocks within this are a double knock. V122 lets knocks through 250 ms apart; older firmware 1 s. */
@@ -85,12 +79,6 @@ class SensorController(
         private const val PROBE_MS = 700L
         /** Calibration keeps the stream on while you capture; it stops on its own only if forgotten for this long. */
         private const val CALIBRATION_MAX_MS = 10 * 60_000L
-        /** The ring's spell arming is renewed this often while listening (it disarms itself after 10 minutes). */
-        private const val RING_REARM_MS = 4 * 60_000L
-        /** The ring said it isn't armed though it should be: arm it again after this, doubling up to [RING_REARM_MS]. */
-        private const val RING_RETRY_MS = 30_000L
-        /** BA replies this soon after arming can still be the ones from before it (BA 02 answers before BA 01 01). */
-        private const val RING_REPLY_SETTLE_MS = 3_000L
         /** A second counts as "moving" when the gravity vector moved more than this (g). */
         private const val MOTION_THRESHOLD_G = 0.03
     }
@@ -102,19 +90,17 @@ class SensorController(
     /** Counts grabs, so a timer from an earlier grab does nothing. */
     private var dialSeq = 0
     /** Written on the ring thread, read by the screens. */
-    /** Calibration or the motion recorder holds the hand: gestures and knocks run nothing. */
-    val calibrating: Boolean get() = calibrationOn || recordingMoves
+    /** Calibration holds the hand: gestures and knocks run nothing. */
+    val calibrating: Boolean get() = calibrationOn
     /** Gestures › Calibrate (or Practice) is capturing. */
     @Volatile private var calibrationOn = false
     private var calibratingSince = 0L
-    /** The motion recorder is open; its own flag, so closing it doesn't end a calibration in progress. */
-    @Volatile private var recordingMoves = false
-    private var recordingSince = 0L
     private var streamOn = false
     override var pulse = false
     override var pulseLine = false
+    override var pulseListen = false
     private var sentPulse = false
-    private fun firmwareVersion() = live().firmware?.filter(Char::isDigit)?.takeLast(3)?.toIntOrNull() ?: 0
+    private fun firmwareVersion() = live().firmwareNumber ?: 0
     /** A docked look in progress until this time, and what it has seen. */
     private var dockProbeUntil = 0L
     private var lastDockProbe = Long.MIN_VALUE / 2
@@ -138,66 +124,7 @@ class SensorController(
     private var motionScore = 0
     private var prevAccel: Vec3? = null
 
-    /** Spells: the flick detector and the sequence matcher, armed only when [spellsArmed]. */
-    private val spells: SpellCaster? = runSpell?.let { SpellCaster(it, ::spellLight, db::log) }
-
-    init { prefs.applyTo(engine); engine.startHoldToggles = false; configureSpells() }
-
-    /** Panko firmware 1.214+: the ring finds the moves itself (BA 01 arms it, 06 03 brings them). */
-    private fun ringSpells() = firmwareVersion() >= Commands.RING_SPELLS_FROM
-    private var ringArmed = false
-    private var ringArmedAt = 0L
-    /** The thresholds last sent with BA 02 (resent when the fit changes while armed). */
-    private var ringFlickCfg: panko.core.FlickDetector.Config? = null
-    /** Re-arming after a "not armed" reply waits this long (doubles each time, back to [RING_RETRY_MS] once armed). */
-    private var ringRetryMs = RING_RETRY_MS
-    private var ringRetryAt = Long.MIN_VALUE / 2
-
-    /** Arms the ring's detector while spells listen (and re-arms it: the ring gives up 10 minutes after the last BA), disarms it after. */
-    private fun syncRingSpells(armed: Boolean) {
-        val want = armed && ringSpells()
-        val t = now()
-        if (want && (!ringArmed || t - ringArmedAt >= RING_REARM_MS)) {
-            if (!ringArmed) prefs.flickFitNow()?.config?.let { tx(Commands.flickThresholds(it)); ringFlickCfg = it }
-            tx(Commands.spellArm(true)); ringArmed = true; ringArmedAt = t
-        } else if (!want && ringArmed) {
-            tx(Commands.spellArm(false)); ringArmed = false
-        }
-    }
-
-    private fun configureSpells() {
-        val fit = prefs.flickFitNow()
-        spells?.configure(prefs.spellBook(), fit, prefs.doubleKnockMs); spells?.reset()
-        // a new fit while the ring is armed: its detector takes the new thresholds now, not at the next arming
-        val cfg = fit?.config
-        if (ringArmed && cfg != null && cfg != ringFlickCfg) { tx(Commands.flickThresholds(cfg)); ringFlickCfg = cfg }
-    }
-
-    /**
-     * The ring's spell state (BA reply). Armed here but not there (it couldn't read 100 a second, or forgot): arm it
-     * again, with a growing pause between tries so a ring that keeps refusing isn't asked in a loop.
-     */
-    override fun onSpellState(ev: RingEvent.SpellState, t: Long) {
-        if (!ringArmed) return
-        if (ev.armed) { ringRetryMs = RING_RETRY_MS; return }
-        if (t - ringArmedAt < RING_REPLY_SETTLE_MS || t - ringRetryAt < ringRetryMs) return
-        db.log("Ring spells: the ring isn't armed, arming again")
-        ringRetryAt = t
-        ringRetryMs = (ringRetryMs * 2).coerceAtMost(RING_REARM_MS)
-        ringArmed = false
-        update()
-    }
-
-    /**
-     * Spells listen only while gesture control is live and nothing else owns the hand: not asleep, calibrating or
-     * recording, not on the charger, not at night, not while an override (alarm, call, camera) takes knocks, and only on
-     * firmware that streams 50 a second (V117+). Off, the controller works exactly as without spells.
-     */
-    private fun spellsArmed(): Boolean {
-        val sp = spells ?: return false
-        return prefs.spellsOn && sp.hasSpells && prefs.gesturesOn && !live().gestureStandby && !calibrating && !live().onCharger &&
-            !inNight() && !GestureOverride.active() && engine.calibrated && !knocksLost() && firmwareVersion() >= 117
-    }
+    init { prefs.applyTo(engine); engine.startHoldToggles = false }
 
     /**
      * The smart alarm's window ([panko.app.alarm.WakeAlarm]): stream the accelerometer slowly and keep the minute
@@ -218,15 +145,7 @@ class SensorController(
         update()
     }
 
-    fun reload() { configureSpells(); dial.release(); prefs.applyTo(engine); engine.startHoldToggles = knocksLost(); engine.reset(); alignPending = false; publish { it.copy(inputOn = false, alignInfo = "", dialHeld = false) } }
-
-    /**
-     * The motion recorder (Gestures › Spells › Record moves): streams at 50 a second like calibration, gestures and
-     * knocks run nothing meanwhile. Each call restarts calibration's forget-me timer.
-     */
-    @Volatile var fastStream = false
-        private set
-    fun setRecordingMoves(on: Boolean) { fastStream = on; recordingMoves = on; recordingSince = now(); update() }
+    fun reload() { dial.release(); prefs.applyTo(engine); engine.startHoldToggles = knocksLost(); engine.reset(); alignPending = false; publish { it.copy(inputOn = false, alignInfo = "", dialHeld = false) } }
 
     /** Calibration streams even with gestures off. Each call (every capture) restarts its forget-me timer. */
     fun setCalibrating(on: Boolean) { calibrationOn = on; calibratingSince = now(); update() }
@@ -236,7 +155,7 @@ class SensorController(
     override fun knockReportsOn() { tx(Commands.gestureMode(true)) }
 
     /** The link dropped: whatever was sent before is gone. */
-    override fun onDisconnected() { ringArmed = false; dial.release(); endDial(now()); flushMotion(); probing = false; standbyProbe = false; probeKnocks.clear(); lastAccel = null; recent.clear(); streamOn = false; sentRate = -1; sentPulse = false; pulse = false; pulseLine = false; alignPending = false; engine.setInput(false) }
+    override fun onDisconnected() { dial.release(); endDial(now()); flushMotion(); probing = false; standbyProbe = false; probeKnocks.clear(); lastAccel = null; recent.clear(); streamOn = false; sentRate = -1; sentPulse = false; pulse = false; pulseLine = false; alignPending = false; engine.setInput(false) }
 
     /** Starts or stops the stream (and its rate) to match what's wanted right now. */
     override fun update() {
@@ -261,16 +180,10 @@ class SensorController(
         // raw pulse frames ride on the same 0x50 flag (bit 1, firmware V124+); a recording wants movement beside it
         val recording = pulse && firmwareVersion() >= 124
         // the live line of a manual reading wants the pulse frames alone
-        val wantPulse = recording || (pulseLine && firmwareVersion() >= 124)
+        val wantPulse = recording || ((pulseLine || pulseListen) && firmwareVersion() >= 124)
         val want = live || (background && !charging) || dockLook || recording || overrideLook
         // the fast rate only while gestures are live; a pulse recording takes 20 a second; overnight motion about one
-        // the motion recorder and armed spells want every reading the ring has: 50 a second (a0 02)
-        val armed = spellsArmed()
-        if (!armed) spells?.reset()
-        // firmware 1.214+ finds the moves on the ring: the stream only needs the hand's pose, at the usual rate
-        spells?.ringMoves = ringSpells()
-        syncRingSpells(armed)
-        val rate = if (live) (if (fastStream || (armed && !ringSpells())) 2 else prefs.streamRate) else if (recording) 1 else 0
+        val rate = if (live) prefs.streamRate else if (recording) 1 else 0
         if (want && !streamOn) {
             tx(Commands.sensorStream(true, wantPulse)); sentPulse = wantPulse
             streamOn = true; sensorWindowStart = now(); sensorCount = 0; prevAccel = null
@@ -293,7 +206,6 @@ class SensorController(
     override fun everyMinute() {
         val t = now()
         if (calibrationOn && t - calibratingSince > CALIBRATION_MAX_MS) calibrationOn = false
-        if (recordingMoves && t - recordingSince > CALIBRATION_MAX_MS) { recordingMoves = false; fastStream = false }
         // before V119, 50 01 also started the optical test mode (every LED flashing): no looks there
         val fw = firmwareVersion()
         if (live().docked && live().connected && fw >= 119 && t - lastDockProbe >= DOCK_PROBE_EVERY_MS) startDockProbe(t)
@@ -309,6 +221,7 @@ class SensorController(
         val a = Vec3(ev.ax.toDouble(), ev.ay.toDouble(), ev.az.toDouble())
         if (now() < dockProbeUntil) dockSamples += a
         lastAccel = a
+        if (calibrationOn) RingPosition.onSample(a, t)
         val g = a.norm()
         if (g in 0.7..1.35) { recent.addLast(t to a); while (recent.isNotEmpty() && t - recent.first().first > 1_000) recent.removeFirst() }
         if (probing) { finishProbe(a); return }
@@ -329,10 +242,8 @@ class SensorController(
             val wasOn = engine.inputOn
             val cmds = engine.onSample(a, t)
             if (engine.current != live().pose || wasOn != engine.inputOn) publish { it.copy(pose = engine.current, inputOn = engine.inputOn) }
-            // spells: while one is under way (or a quick move is), tilts are its, not the grid's
-            val spellBusy = spellsArmed() && spells!!.onSample(a, t, if (g in 0.7..1.35) engine.classify(a) else null)
             // aim and fire: tilting only picks (the grid highlights it); the knock in onClench runs it
-            for (c in cmds) if (!(aimAndFire() && c in AIMED) && !spellBusy) dispatch(c, t)
+            for (c in cmds) if (!(aimAndFire() && c in AIMED)) dispatch(c, t)
         }
         onSample(a)
     }
@@ -357,12 +268,6 @@ class SensorController(
         motionMinute = 0L; motionScore = 0; prevAccel = null
     }
 
-
-    /** A move the ring's own detector found (06 03, firmware 1.214+, only while armed). */
-    override fun onPrimitive(ev: RingEvent.Primitive, t: Long) {
-        db.log("Ring move ${ev.prim}: ${panko.core.FlickDetector.DIR_NAMES.getOrElse(ev.dir) { "?" }}, ${ev.strengthG} g, ${ev.durMs} ms, pose ${ev.pose}")
-        if (spellsArmed() && !calibrating) spells?.onRingMove(ev.prim, ev.dir, t)
-    }
 
     override fun onClench(t: Long) {
         if (live().docked) onHandled("knock")
@@ -396,24 +301,10 @@ class SensorController(
             wake(t)
             return
         }
-        // spells: a knock that belongs to a spell (or to a flick's jolt) runs no gesture; one at rest waits a moment
-        if (spellsArmed()) {
-            val sp = spells!!
-            when (sp.onKnock(t)) {
-                SpellCaster.KnockRoute.TAKEN -> { engine.onClench(t); return }
-                SpellCaster.KnockRoute.HOLD -> {
-                    // aimed at a tile (tilted and settled): that's tilt + knock, not a flick; it runs at once
-                    if (aimAndFire() && engine.inputOn && AIM_OF[engine.current] != null) { liveKnock(t); return }
-                    later(SpellCaster.KNOCK_HOLD_MS) { if (sp.claimed(t)) engine.onClench(t) else liveKnock(t) }
-                    return
-                }
-                SpellCaster.KnockRoute.PASS -> {}
-            }
-        }
         liveKnock(t)
     }
 
-    /** A knock with gesture control live, as it has always been handled (spells aside). */
+    /** A knock with gesture control live, as it has always been handled. */
     private fun liveKnock(t: Long) {
         // The second knock of a double at rest: the first one's jolt is still in the readings, so the hand may read as
         // tilted or palm up for a moment. It was at rest a moment ago; this knock finishes the double whatever it reads.
@@ -556,14 +447,14 @@ class SensorController(
     private fun palmToggleReady() = prefs.palmKnockToggle && engine.calibrated && !live().onCharger && !inNight()
 
     /** Firmware V116/V117 lost knocks: there tilts fire on their own and holding palm up starts and stops, as before. */
-    private fun knocksLost(): Boolean = live().firmware?.filter(Char::isDigit)?.takeLast(3)?.toIntOrNull() in 116..117
+    private fun knocksLost(): Boolean = live().firmwareNumber in 116..117
 
     /**
      * The ring's red light, [times] short flashes: once for gesture control on, twice for off. Firmware V123 adds
      * A0 31 / A0 30 (the charger light on and off); older firmware has no way to light it without a measurement.
      */
     private fun blink(times: Int) {
-        val version = live().firmware?.filter(Char::isDigit)?.takeLast(3)?.toIntOrNull() ?: return
+        val version = live().firmwareNumber ?: return
         if (version < 123 || live().onCharger) return
         for (i in 0 until times) {
             later(i * BLINK_EVERY_MS) { tx(Commands.light(true)) }
@@ -572,20 +463,6 @@ class SensorController(
     }
 
     private fun aimAndFire(): Boolean = prefs.knockToConfirm && !knocksLost()
-
-    /** A spell's steps on the red light (firmware V123+, A0 31/30): a short flash per step, three quick on cast, one long on a miss. */
-    private fun spellLight(kind: SpellCaster.Light) {
-        if (firmwareVersion() < 123 || live().onCharger) return
-        val (times, onMs, everyMs) = when (kind) {
-            SpellCaster.Light.STEP -> Triple(1, 120L, 0L)
-            SpellCaster.Light.FIRED -> Triple(3, 90L, 200L)
-            SpellCaster.Light.FAILED -> Triple(1, 700L, 0L)
-        }
-        for (i in 0 until times) {
-            later(i * everyMs) { tx(Commands.light(true)) }
-            later(i * everyMs + onMs) { tx(Commands.light(false)) }
-        }
-    }
 
     /**
      * The hand after a knock. Gesture control off: palm up turns it on; anything else is a plain knock. Resting:

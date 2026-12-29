@@ -178,6 +178,23 @@ def main() -> None:
         raise SystemExit("linker script layout changed: can't reserve the bootloader's hand-over area")
     lds = lds.replace("0xC0 + 0x50", "0xC0 + 0x70").replace(". = 0x50;", ". = 0x70;").replace(
         "LR_IROM2 (rwx) : ORIGIN = 0x07fc0000 + 0xC0, LENGTH = 0x50\n", "LR_IROM2 (rwx) : ORIGIN = 0x07fc0000 + 0xC0, LENGTH = 0x70\n")
+    # The kit's script places the Bluetooth heaps by object file name (`*jump_table.o(heap_...)`). This build's objects
+    # are not called that (and LTO renames them anyway), so the four heaps fell through as ordinary loaded sections:
+    # 4,176 blank bytes inside the update image, while the room the script reserves for three of them in the retained
+    # area (RET_HEAP) stayed empty. Match them by section name so they land where the kit means them to, outside the
+    # image, and add them to the start-up zero table so they still begin as zeros, as they did when loaded.
+    for name in ("heap_mem_area_not_ret", "heap_env_area", "heap_db_area", "heap_msg_area"):
+        if lds.count(f"*jump_table.o({name})") != 1:
+            raise SystemExit("linker script layout changed: can't place the Bluetooth heaps")
+        lds = lds.replace(f"*jump_table.o({name})", f"*({name})")
+    zero = "        LONG (__ret_data_end__ - __ret_data_start__)\n"
+    if lds.count(zero) != 1:
+        raise SystemExit("linker script layout changed: can't add the heaps to the zero table")
+    lds = lds.replace(zero, zero
+                      + "        LONG (__heap_mem_area_not_ret_start__)\n"
+                      + "        LONG (__heap_mem_area_not_ret_end__ - __heap_mem_area_not_ret_start__)\n"
+                      + "        LONG (__db_heap_start__)\n"
+                      + "        LONG (__db_heap_end__ - __db_heap_start__)\n")
     ld_script.write_text(lds)
 
     objects: list[Path] = []
@@ -208,6 +225,7 @@ def main() -> None:
     link = [
         str(gcc), "-mcpu=cortex-m0plus", "-mthumb", "-Os", "-flto",
         "--specs=nano.specs", "--specs=nosys.specs",
+        "-nostartfiles",        # src/pk_start.c is _start: the C library's start-up and exit code stay out
         f"-T{ld_script}", "-Wl,--gc-sections", "-Wl,--no-wchar-size-warning",
         f"-Wl,-Map={map_file}",
     ]

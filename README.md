@@ -46,7 +46,7 @@ screen. Settings › Your data › Save and clear puts Panko's logs in a zip you
 | Today | Ready, Sleep and Activity scores, one plain-language insight, steps by hour, last night, heart, tonight's bedtime window, tags | `Insights.todayState` |
 | Sleep | Hypnogram (awake / REM / light / deep; the stages are a rough estimate, see `SleepStager`), score with contributors, heart while asleep, 7-night trend, sleep debt, regularity, bedtime window, what your tags show | `SleepScorer`, `SleepStager`, `SleepHabits`, `Discoveries` |
 | Heart | Day chart with your usual resting band, spot heart rate and SpO2, 30-night resting trend, reading profiles with battery outlook and a battery guard | `HeartRateProfile`, `BatteryModel`, `BatteryGuard` |
-| Activity | Steps, walk and run detection from cadence, naps, activity score, move reminders from the live step total | `ActivityAnalysis`, `Naps`, `InactivityTracker` |
+| Activity | Steps, walk and run detection from cadence, naps, activity score, move reminders from the live step total, and an experimental workout mode that follows your heart rate through movement | `ActivityAnalysis`, `Naps`, `InactivityTracker`, `WorkoutHeart` |
 | Gestures | Six calibrated poses, palm-up to start, clench to click, media/navigation actions, tuning | `PoseEngine` |
 | Ring | Connection, battery, profile and goals, night window, overnight motion, export/restore, developer console | `RingService` |
 

@@ -21,10 +21,12 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.Message
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -109,8 +111,10 @@ class RingService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var destroyed = false
     private var receiverOn = false
-    /** For work off the ring thread (the home-screen widget refresh). */
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** For work off the ring thread (the home-screen widget, the morning brief, Health Connect); a failure there is logged, not fatal. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
+        if (::db.isInitialized) db.log("Error in background work: ${e.javaClass.simpleName}: ${e.message}")
+    })
 
     private val clock = object : SessionClock {
         override fun elapsedMs() = SystemClock.elapsedRealtime()
@@ -135,6 +139,30 @@ class RingService : Service() {
         override fun wantFastTick() { awake.acquire(AWAKE_MAX_MS); h.removeCallbacks(tick); h.post(tick) }
     }
 
+    /**
+     * The ring thread's handler. Everything that runs there (Bluetooth callbacks, timers, requests from the screens)
+     * passes through here, so this is the one place where a failure in any of it is caught and written to the event
+     * log. Uncaught, it would end the whole app, and Android would restart the service without the screen you were on.
+     */
+    private inner class RingHandler(looper: Looper) : Handler(looper) {
+        override fun dispatchMessage(msg: Message) {
+            try { super.dispatchMessage(msg) } catch (e: Exception) { ringThreadFailed(e) }
+        }
+    }
+
+    private var lastFailure = ""
+    private var lastFailureMs = 0L
+
+    private fun ringThreadFailed(e: Exception) {
+        val where = e.stackTrace.firstOrNull { it.className.startsWith("panko") }?.let { " at ${it.fileName}:${it.lineNumber}" } ?: ""
+        val line = "Error on the ring thread: ${e.javaClass.simpleName}: ${e.message}$where"
+        val t = SystemClock.elapsedRealtime()
+        // the same failure over and over is written once a minute
+        if (line != lastFailure || t - lastFailureMs >= 60_000L) { lastFailure = line; lastFailureMs = t; db.log(line) }
+        // an update can't be left waiting on a step that just failed: end it while the ring still has its old firmware
+        if (::updater.isInitialized && updater.active) try { updater.abort("Panko hit an error during the update.") } catch (_: Exception) {}
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -143,8 +171,9 @@ class RingService : Service() {
         val app = application as PankoApp
         db = app.db
         prefs = app.prefs
+        reference = ReferenceHeart(this, db).also { if (Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) it.resume() }
         thread = HandlerThread("panko-ring").also { it.start() }
-        h = Handler(thread.looper)
+        h = RingHandler(thread.looper)
         session = RingSession({ l -> if (prefs.demoRing) SimTransport(h, l, clock.zone) else BleTransport(this, h, l) },
             prefs, db, clock, host, _live)
         sensors = SensorController(prefs, db, session::txWhenQuiet, { _live.value }, session::publish, session::inNight,
@@ -152,8 +181,7 @@ class RingService : Service() {
             runAction = { c, id -> main.post { if (!Actions.run(this, id, c, prefs.broadcastGestures)) db.log(Actions.whyNot(id)) } },
             feedback = { main.post { tap() } },
             now = SystemClock::elapsedRealtime, later = { ms, f -> h.postDelayed(f, ms) },
-            onHandled = { session.ringHandled(it) }, onDockProbe = { session.dockProbe(it) },
-            runSpell = { sp -> main.post { SpellActions.run(this, prefs, db, sp) { reloadGestureSettings(); refreshSensors() } } })
+            onHandled = { session.ringHandled(it) }, onDockProbe = { session.dockProbe(it) })
         session.sensors = sensors
         // an override (alarm, call, camera) wants a look at the hand for palm up: the stream follows it
         GestureOverride.onChange = { refreshSensors() }
@@ -213,6 +241,7 @@ class RingService : Service() {
     override fun onDestroy() {
         destroyed = true
         instance = null
+        reference?.close(); reference = null
         GestureOverride.onChange = null
         if (receiverOn) { try { unregisterReceiver(btReceiver) } catch (_: Exception) {}; receiverOn = false }
         if (debugOn) { try { unregisterReceiver(debugReceiver) } catch (_: Exception) {}; debugOn = false }
@@ -261,7 +290,6 @@ class RingService : Service() {
         getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "panko:ring").apply { setReferenceCounted(false) }
     }
 
-    /** Fast while a sync or spot check runs (their timeouts are sub-second), otherwise every few seconds. */
     /** The bedtime screen nudge's check ([ScreenNudge]), every few minutes. */
     private val screenNudge = object : Runnable {
         override fun run() {
@@ -286,9 +314,14 @@ class RingService : Service() {
         try { SleepAutomations.check(this, db, prefs, _live.value) } catch (e: Exception) { db.log("Automations failed: ${e.javaClass.simpleName}: ${e.message}") }
     }
 
+    /** Fast while a sync or spot check runs (their timeouts are sub-second), otherwise every few seconds. */
     private val tick = object : Runnable {
         override fun run() {
-            h.postDelayed(this, session.tick())
+            if (destroyed) return
+            // whatever a tick runs into, the next one is always set: a ring thread that stops ticking stops syncing,
+            // keeping the link alive and timing readings out, with nothing on screen to say so
+            val next = try { session.tick() } catch (e: Exception) { ringThreadFailed(e); RingSession.IDLE_TICK_MS }
+            h.postDelayed(this, next)
             // while busy, keep extending the hold (a week-long first sync outlasts one 2-minute hold); then let go
             if (session.busy) awake.acquire(AWAKE_MAX_MS) else if (awake.isHeld) awake.release()
         }
@@ -340,7 +373,8 @@ class RingService : Service() {
             else -> null
         }
         if (why != null) { _firmware.value = FirmwareUpdate(FirmwareUpdate.Phase.FAILED, to = image.label, message = why); return@onRing }
-        val from = live.firmware?.let { panko.core.FirmwareImage.ringNumber(it) }?.let { if (it >= 200) "1.$it" else "V$it" }
+        val address = addr ?: return@onRing
+        val from = panko.core.FirmwareImage.ringLabel(live.firmware)
         _firmware.value = FirmwareUpdate(FirmwareUpdate.Phase.CONNECTING, from = from, to = image.label, message = "Getting the ring ready")
         updateLock.acquire(10 * 60_000L)
         rejoinToken++
@@ -352,7 +386,7 @@ class RingService : Service() {
         db.log("Firmware update: ${from ?: "?"} → ${image.label}; Panko lets go of the ring")
         session.hold(true)
         // give the ring a moment to see the old link go before the update link arrives
-        h.postDelayed({ updater.start(addr!!, send) }, 1500)
+        h.postDelayed({ updater.start(address, send) }, 1500)
     }
 
     fun cancelFirmwareUpdate() = onRing("cancelFirmwareUpdate") { updater.cancel() }
@@ -420,8 +454,7 @@ class RingService : Service() {
 
     private fun watchRejoin(token: Int, target: String, since: Long) {
         if (token != rejoinToken) return
-        val fw = _live.value.firmware
-        val got = panko.core.FirmwareImage.ringNumber(fw)?.let { if (it >= 200) "1.$it" else "V$it" }
+        val got = panko.core.FirmwareImage.ringLabel(_live.value.firmware)
         when {
             got == target -> {
                 _firmware.update { it.copy(phase = FirmwareUpdate.Phase.DONE, message = "Your ring now runs $target") }
@@ -448,8 +481,10 @@ class RingService : Service() {
 
     fun syncNow(days: Int = 1) = onRing("syncNow") { session.syncNow(days) }
 
-    fun send(p: ByteArray) = onRing("send") { session.send(p) }
+    /** The app came to the front: a pass now, unless one ran in the last few minutes ([RingSession.syncOnOpen]). */
+    fun appOpened() = onRing("appOpened") { session.syncOnOpen() }
 
+    fun send(p: ByteArray) = onRing("send") { session.send(p) }
 
     fun measureHeartRate() = onRing("measureHeartRate") { session.measure(SessionScheduler.Spot.HEART_RATE) }
 
@@ -460,6 +495,16 @@ class RingService : Service() {
     fun recordPulse() = onRing("recordPulse") { session.recordPulse() }
 
     fun markPulse() = onRing("markPulse") { session.markPulse() }
+
+    /** Developer: a watch or strap's heart rate recorded beside the ring's. */
+    private var reference: ReferenceHeart? = null
+    fun startReferenceHeart() { reference?.start() }
+    fun stopReferenceHeart() { reference?.stop() }
+
+    fun startWorkout(kind: panko.core.Workout.Kind) = onRing("startWorkout") { session.startWorkout(kind) }
+
+    fun markActivity(label: String) = onRing("markActivity") { session.markActivity(label) }
+    fun stopWorkout() = onRing("stopWorkout") { session.stopWorkout() }
 
     /** Re-sends profile, goal, heart-rate schedule and device settings from [prefs]. */
     fun applySettings() = onRing("applySettings") { session.applySettings() }
@@ -496,9 +541,6 @@ class RingService : Service() {
     var calibrating: Boolean
         get() = sensors.calibrating
         set(v) { onRing("calibration") { sensors.setCalibrating(v) } }
-
-    /** The motion recorder: stream at 50 a second with gestures quiet. Each take calls it again to keep it alive. */
-    fun setRecordingMoves(on: Boolean) = onRing("recordMoves") { sensors.setRecordingMoves(on) }
 
     // ---- Android-only pieces ----------------------------------------------------------------
 
@@ -615,9 +657,10 @@ class RingService : Service() {
     }
 }
 
-/** Delivers the service's while-idle heartbeat (not exported: only this app's alarm can send it). */
+/** The adb debug commands' broadcast action (debuggable builds only). */
 private const val DEBUG_ACTION = "io.usucap.panko.DEBUG"
 
+/** Delivers the service's while-idle heartbeat (not exported: only this app's alarm can send it). */
 class HeartbeatReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val service = RingService.instance ?: return

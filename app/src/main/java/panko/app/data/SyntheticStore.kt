@@ -20,7 +20,11 @@ class SyntheticStore(
     private val restWindows: Boolean = true,
     /** Readings typed in from other devices ([panko.core.ManualReading]); none unless a test gives some. */
     private val typedIn: List<panko.core.ManualReading> = emptyList(),
+    /** Saved activities; none unless a test gives some. */
+    private val saved: List<panko.core.Workout.Record> = emptyList(),
 ) : HealthStore {
+    override fun workouts(fromUtc: Long, toUtc: Long) = saved.filter { it.startUtc < toUtc && it.endUtc > fromUtc }.sortedBy { it.startUtc }
+
     override fun manual(fromUtc: Long, toUtc: Long) = typedIn.filter { it.utc in fromUtc until toUtc }.sortedBy { it.utc }
 
     private val zone = life.zone

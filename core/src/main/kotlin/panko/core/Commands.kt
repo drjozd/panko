@@ -140,45 +140,6 @@ object Commands {
     /** A0 31 / A0 30 (firmware V123+): the ring's charger light on or off, with no measurement behind it. */
     fun light(on: Boolean): ByteArray = pkt(0xa0, if (on) 0x31 else 0x30)
 
-    /** A0 32 (Panko firmware 1.214): the green light for [ms] (10 ms steps, 1 s at most; the ring rounds to its 100 ms tick). */
-    fun greenFlash(ms: Int = 150): ByteArray = pkt(0xa0, 0x32, (ms / 10).coerceIn(1, 100))
-
-    /** The first Panko firmware with ring spells: BA arming, 06 03 moves, BB bursts, A0 32 (caps bit 0x20 in B0). */
-    const val RING_SPELLS_FROM = 214
-
-    /**
-     * BA 01 (Panko firmware 1.214): arm ([on]) or disarm the ring's own flick detector. Armed, the ring reads 100 times
-     * a second and reports moves as 06 03 (while 07 01 is on). It disarms itself on disconnect, on the charger and
-     * 10 minutes after the last BA command, so re-send this every few minutes while listening. Answered by BA state.
-     */
-    fun spellArm(on: Boolean): ByteArray = pkt(0xba, 1, if (on) 1 else 0)
-
-    /** BA (Panko firmware 1.214): the spell state only. */
-    fun spellState(): ByteArray = pkt(0xba)
-
-    /**
-     * BA 02 (Panko firmware 1.214): the ring detector's thresholds, from [c] (the ring clips each to a sane range).
-     * Layout: a_min mg u16, j_min mg/10 ms u16, snap mg u16, min lobe ms, max lobe ms, dominance x10, cooldown /10 ms,
-     * quiet ms, snap ratio %, shake lobes, settle /10 ms, snap window /10 ms, shake window /10 ms, quiet /10 mg,
-     * freeze /10 mg. The time constant of gravity stays the ring's (400 ms, as [FlickDetector.Config.gravityTauMs]).
-     */
-    fun flickThresholds(c: FlickDetector.Config): ByteArray {
-        fun mg(g: Double) = Math.round(g * 1000).toInt().coerceIn(0, 0xffff)
-        fun u8(v: Double) = Math.round(v).toInt().coerceIn(0, 255)
-        val b = pkt(0xba, 2)
-        fun put16(i: Int, v: Int) { b[i] = (v and 0xff).toByte(); b[i + 1] = (v shr 8 and 0xff).toByte() }
-        put16(2, mg(c.aMin)); put16(4, mg(c.jMin)); put16(6, mg(c.snapG))
-        b[8] = u8(c.minLobeMs.toDouble()).toByte(); b[9] = u8(c.maxLobeMs.toDouble()).toByte()
-        b[10] = u8(c.dom * 10).toByte(); b[11] = u8(c.cooldownMs / 10.0).toByte(); b[12] = u8(c.quietMs.toDouble()).toByte()
-        b[13] = u8(c.snapRatio * 100).toByte(); b[14] = u8(c.shakeLobes.toDouble()).toByte(); b[15] = u8(c.settleMs / 10.0).toByte()
-        b[16] = u8(c.snapWindowMs / 10.0).toByte(); b[17] = u8(c.shakeWindowMs / 10.0).toByte()
-        b[18] = u8(c.quietG * 100).toByte(); b[19] = u8(c.freezeG * 100).toByte()
-        return b
-    }
-
-    /** BA 03 (Panko firmware 1.214): the ring's motion recorder off, on (a BB burst after every move it decides), or one burst now. */
-    fun motionRecorder(mode: Int): ByteArray = pkt(0xba, 3, mode.coerceIn(0, 2))
-
     /** BC (Panko firmware 1.215+): the light-based wear check's state and the last reading's probe. */
     fun lightWearState(): ByteArray = pkt(0xbc)
 

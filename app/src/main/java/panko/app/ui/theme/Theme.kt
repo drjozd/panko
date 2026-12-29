@@ -14,10 +14,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 
 /**
- * Panko's palette, built on the logo: hot pink (#FC0A6E) as the one brand colour (main buttons and the heart),
- * warm ink and paper neutrals with a faint pink undertone, and one fixed colour per kind of data around the pink on
- * the colour wheel: jade = readiness, violet = sleep, tangerine = activity (the old "accent"), sky = oxygen.
- * Light-mode hues are darkened to at least 3:1 against the page; dark mode uses lighter tints.
+ * One colour per meaning: indigo = sleep, pink = heart, orange = steps ([accent]). Everything that isn't one of those
+ * is ink on paper, buttons and our own scores ([ready]) included, so a colour always says which measurement it is.
+ * Light-mode hues reach at least 3:1 against the page; dark mode uses lighter tints.
  */
 @Immutable
 data class PankoColors(
@@ -41,40 +40,43 @@ data class PankoColors(
     val heart: Color,
     val heartSoft: Color,
     val oxygen: Color,
+    /** Our own scores: ink, since a score isn't a measurement. */
     val ready: Color,
+    /** Your usual range: a quiet grey. */
+    val usual: Color,
     val good: Color,
     val warn: Color,
     val bad: Color,
     /** Text-safe versions of the light-sleep and awake colours (the fills are too pale for text in light mode). */
     val sleepLightText: Color,
     val awakeText: Color,
-    /** The main action colour: the logo's pink. */
+    /** The main action colour: ink. */
     val primary: Color,
     val onPrimary: Color,
     val isDark: Boolean,
 )
 
 val DarkPanko = PankoColors(
-    background = Color(0xFF141012), surface = Color(0xFF1E191C), surfaceRaised = Color(0xFF292226), surfaceSunken = Color(0xFF181316),
-    outline = Color(0xFF3A3236), text = Color(0xFFFBF6F3), textMuted = Color(0xFFADA2A7), textFaint = Color(0xFF80767B),
-    accent = Color(0xFFFFA05C), onAccent = Color(0xFF241205), accentSoft = Color(0xFF3A2614),
-    sleep = Color(0xFF9C97FF), sleepDeep = Color(0xFF7A74F5), sleepLight = Color(0xFFC3C0FF), sleepRem = Color(0xFF6CB8F0), awake = Color(0xFFF5C46B),
-    heart = Color(0xFFFF4D8D), heartSoft = Color(0xFF3B1826), oxygen = Color(0xFF6CC4F0),
-    ready = Color(0xFF3DD6B5), good = Color(0xFF3DD6B5), warn = Color(0xFFF5C46B), bad = Color(0xFFFF8A73),
-    sleepLightText = Color(0xFFC3C0FF), awakeText = Color(0xFFF5C46B),
-    primary = Color(0xFFFF6FA5), onPrimary = Color(0xFF161214),
+    background = Color(0xFF131219), surface = Color(0xFF1D1B26), surfaceRaised = Color(0xFF262433), surfaceSunken = Color(0xFF191822),
+    outline = Color(0xFF2F2D3A), text = Color(0xFFF3F2F8), textMuted = Color(0xFFA9A7B8), textFaint = Color(0xFF858396),
+    accent = Color(0xFFFF9A45), onAccent = Color(0xFF241205), accentSoft = Color(0xFF3A2614),
+    sleep = Color(0xFF8A86FF), sleepDeep = Color(0xFF6F69F0), sleepLight = Color(0xFFB0ACFF), sleepRem = Color(0xFF6CB8F0), awake = Color(0xFFF5C46B),
+    heart = Color(0xFFFF5C93), heartSoft = Color(0xFF3B1826), oxygen = Color(0xFF6CC4F0),
+    ready = Color(0xFFF3F2F8), usual = Color(0xFF55536A), good = Color(0xFF3DD6B5), warn = Color(0xFFF5C46B), bad = Color(0xFFFF8A73),
+    sleepLightText = Color(0xFFB0ACFF), awakeText = Color(0xFFF5C46B),
+    primary = Color(0xFFF3F2F8), onPrimary = Color(0xFF131219),
     isDark = true,
 )
 
 val LightPanko = PankoColors(
-    background = Color(0xFFFBF6F3), surface = Color(0xFFFFFFFF), surfaceRaised = Color(0xFFF5EDEC), surfaceSunken = Color(0xFFF0E7E6),
-    outline = Color(0xFFEADFDF), text = Color(0xFF161214), textMuted = Color(0xFF675B60), textFaint = Color(0xFF85797E),
-    accent = Color(0xFFD46500), onAccent = Color(0xFFFFFFFF), accentSoft = Color(0xFFFCE8D6),
-    sleep = Color(0xFF5A54E0), sleepDeep = Color(0xFF4842C9), sleepLight = Color(0xFF8C87F2), sleepRem = Color(0xFF1C7FC0), awake = Color(0xFFBF8420),
-    heart = Color(0xFFE0045F), heartSoft = Color(0xFFFFE2EC), oxygen = Color(0xFF1672A8),
-    ready = Color(0xFF0C9A80), good = Color(0xFF0C9A80), warn = Color(0xFF8C5F05), bad = Color(0xFFB23A20),
-    sleepLightText = Color(0xFF5A54E0), awakeText = Color(0xFF8C5F05),
-    primary = Color(0xFFD6005C), onPrimary = Color(0xFFFFFFFF),
+    background = Color(0xFFF2F4F6), surface = Color(0xFFFFFFFF), surfaceRaised = Color(0xFFE3E5EA), surfaceSunken = Color(0xFFE9EBEF),
+    outline = Color(0xFFD8DAE0), text = Color(0xFF1B1A22), textMuted = Color(0xFF595866), textFaint = Color(0xFF6E6C7C),
+    accent = Color(0xFFDB6500), onAccent = Color(0xFFFFFFFF), accentSoft = Color(0xFFF7E3D1),
+    sleep = Color(0xFF4B47C9), sleepDeep = Color(0xFF4B47C9), sleepLight = Color(0xFF8480E8), sleepRem = Color(0xFF3C8FCB), awake = Color(0xFFBF7A12),
+    heart = Color(0xFFDB1F64), heartSoft = Color(0xFFF9DCE7), oxygen = Color(0xFF1672A8),
+    ready = Color(0xFF1B1A22), usual = Color(0xFFB9BCC8), good = Color(0xFF0B7A66), warn = Color(0xFF855900), bad = Color(0xFFB23A20),
+    sleepLightText = Color(0xFF4B47C9), awakeText = Color(0xFF855900),
+    primary = Color(0xFF1B1A22), onPrimary = Color(0xFFF2F4F6),
     isDark = false,
 )
 
@@ -89,9 +91,9 @@ object Panko {
 private val PankoShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(32.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp),
 )
 
 @Composable

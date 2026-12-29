@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dev build only: the same basket in lime on navy with a DEV badge, so it can't be mistaken for the public Panko on the phone. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/icon_bg_dev" />
+    <foreground android:drawable="@drawable/ic_launcher_dev_fg" />
+    <monochrome android:drawable="@drawable/ic_launcher_dev_mono" />
+</adaptive-icon>

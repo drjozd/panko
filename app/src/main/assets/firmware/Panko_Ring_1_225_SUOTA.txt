@@ -1,0 +1,4 @@
+Nothing is measured while the ring lies flat on a table or sits on its charger: no light, no readings.
+Readings start again as soon as you pick it up.
+Heart readings taken while you walk are kept and shown as "while moving" instead of being dropped.
+Ring spells (flicks, snaps and shakes) are gone: they did not work well enough. Knocks and gestures stay.

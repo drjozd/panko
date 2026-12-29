@@ -25,6 +25,10 @@ import kotlin.math.max
  *     median of the others within ten minutes) with no reading within three minutes anywhere near it. A real change
  *     lasts: a climb or a run gives several high readings in a row, and those stay.
  *
+ * Readings rules 1 and 2 leave out are not thrown away: [Cleaned.moving] hands them over so the day's chart can show
+ * them marked "while moving". From firmware 1.224 the ring keeps the ones on the walking rhythm too, which it dropped
+ * before.
+ *
  * Measured on a tester's ring, 11-12 Dec 2026 (firmware 1.212 and 1.213): of 95 readings graded moving, 65 to 116
  * beats a minute, rule 2 keeps 85; the ten it hides stood alone (65, 77, 80, 93, 96, 99, 102, 108, 113, 116).
  * Measured on a test ring's log of 25-26 Nov 2026 (374 readings, firmware 1.205): rule 3 hides seven, 91 to 141
@@ -33,8 +37,12 @@ import kotlin.math.max
 object HeartFilter {
     enum class Reason { MOVING, RHYTHM, SPIKE }
 
-    /** [shown] in time order; [hidden] says why each of the others is left out. */
-    data class Cleaned(val shown: List<Pair<Long, Int>>, val hidden: Map<Long, Reason>)
+    /**
+     * [shown] in time order; [hidden] says why each of the others is left out. [moving], in time order, are the hidden
+     * readings a moving hand accounts for (rules 1 and 2): a screen can draw them marked as such, but they stay out
+     * of every figure worked out from the day (lowest, average, highest, resting, what goes to Health Connect).
+     */
+    data class Cleaned(val shown: List<Pair<Long, Int>>, val hidden: Map<Long, Reason>, val moving: List<Pair<Long, Int>> = emptyList())
 
     /** Steps in a minute from which it counts as a minute of walking, and its count as your step rate. */
     const val WALK_STEPS = 80
@@ -99,6 +107,8 @@ object HeartFilter {
             if (near.any { (u, w) -> abs(u - t) <= SUPPORT_S && abs(w - v) <= SUPPORT_SHARE * v }) continue
             hidden[t] = Reason.SPIKE
         }
-        return Cleaned(kept.filter { it.first !in hidden }, hidden)
+        val moving = heartRate.entries.filter { hidden[it.key] == Reason.MOVING || hidden[it.key] == Reason.RHYTHM }
+            .sortedBy { it.key }.map { it.key to it.value }
+        return Cleaned(kept.filter { it.first !in hidden }, hidden, moving)
     }
 }

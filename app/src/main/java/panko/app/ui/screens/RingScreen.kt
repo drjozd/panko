@@ -44,9 +44,6 @@ import panko.app.ui.components.PankoCard
 import panko.app.ui.components.PankoIcon
 import panko.app.ui.components.PageHeader
 import panko.app.ui.components.PrimaryButton
-import panko.app.ui.components.RoundIconButton
-import panko.app.ui.components.ScoreRing
-import panko.app.ui.components.ScreenHeader
 import panko.app.ui.components.SecondaryButton
 import panko.app.ui.components.SettingRow
 import panko.app.ui.components.Space
@@ -54,7 +51,7 @@ import panko.app.ui.components.SwitchRow
 import panko.app.ui.theme.Panko
 
 /** What can be edited; each opens the matching dialog in the caller. */
-enum class Field { THEME, RING_STYLE, NAME, AGE, SEX, HEIGHT, WEIGHT, STEP_GOAL, SLEEP_NEED, NIGHT_START, NIGHT_END }
+enum class Field { THEME, NAME, AGE, SEX, HEIGHT, WEIGHT, STEP_GOAL, SLEEP_NEED, NIGHT_START, NIGHT_END }
 
 data class RingActions(
     /** Save the packet and event logs somewhere you pick, then clear them here. */
@@ -64,6 +61,10 @@ data class RingActions(
     val connect: () -> Unit = {},
     val disconnect: () -> Unit = {},
     val forget: () -> Unit = {},
+    /** Give the chosen ring a name of your own. */
+    val nameRing: () -> Unit = {},
+    /** Say which colour the chosen ring is, so its picture matches. */
+    val colourRing: () -> Unit = {},
     val sync: () -> Unit = {},
     /** Warmer / colder from the ring's signal, to find a lost ring. */
     val findRing: () -> Unit = {},
@@ -120,7 +121,7 @@ fun RingScreen(s: AppSettings, live: LiveRing, nowUtc: Long, backgroundAllowed: 
         verticalArrangement = Arrangement.spacedBy(Space.m),
     ) {
         item { PageHeader("Ring", actions.back) }
-        item { RingHero(live, s.hasRing) }
+        item { RingHero(live, s.hasRing, s.ringColour) }
         // newer firmware in the app than on the ring: always one tap away, also after "Install later" or a failed update
         if (ringUpdate != null && live.connected && s.hasRing && !s.demoRing) item {
             PankoCard(padding = PaddingValues(Space.xl)) {
@@ -133,6 +134,7 @@ fun RingScreen(s: AppSettings, live: LiveRing, nowUtc: Long, backgroundAllowed: 
             }
         }
         item { DeviceCard(s, live, nowUtc, actions) }
+        if (s.hasRing && !s.demoRing && live.quickDrops >= panko.core.LinkDrops.MANY) item { DropsOftenCard(live.quickDrops) }
         if (s.hasRing) item {
             ReadingsCard(s.user.heartRateProfile, battery ?: BatteryOutlook(live.battery, live.charging, null, null), s.user.batteryGuard,
                 actions.setProfile, actions.setBatteryGuard)
@@ -151,6 +153,7 @@ fun RingScreen(s: AppSettings, live: LiveRing, nowUtc: Long, backgroundAllowed: 
                     onClick = actions.statusNotification)
             }
         }
+        item { YoursSection() }
     }
 }
 
@@ -179,7 +182,7 @@ fun SettingsScreen(s: AppSettings, stored: String, actions: RingActions, listSta
         }
         item {
             PankoCard(padding = PaddingValues(horizontal = Space.xl, vertical = Space.m)) {
-                SettingRow("Your ring", if (s.demoRing) "Simulated" else s.ringName ?: if (s.hasRing) "Chosen" else "Not set up",
+                SettingRow("Your ring", if (s.demoRing) "Simulated" else s.ringLabel ?: if (s.hasRing) "Chosen" else "Not set up",
                     "Connection, battery, heart-rate readings and what the ring does", icon = R.drawable.ic_trip_origin, onClick = actions.openRing)
             }
         }
@@ -250,8 +253,6 @@ fun SettingsScreen(s: AppSettings, stored: String, actions: RingActions, listSta
             PankoCard(padding = PaddingValues(horizontal = Space.xl, vertical = Space.m)) {
                 CardTitle("Appearance", Modifier.padding(top = Space.s, bottom = Space.xs))
                 SettingRow("Theme", when (s.theme) { "LIGHT" -> "Light"; "DARK" -> "Dark"; else -> "Same as phone" }) { actions.edit(Field.THEME) }
-                Hairline()
-                SettingRow("Score rings", panko.app.ui.components.RingStyle.of(s.ringStyle).label, "How the Ready, Sleep and Activity rings are drawn") { actions.edit(Field.RING_STYLE) }
             }
         }
         item {
@@ -329,7 +330,7 @@ private fun DeviceCard(s: AppSettings, live: LiveRing, nowUtc: Long, actions: Ri
             StatusDot(live.connected)
             Spacer(Modifier.width(Space.m))
             Column(Modifier.weight(1f)) {
-                Text(if (s.demoRing) "Simulated ring" else s.ringName ?: s.ringAddress ?: "Ring", style = Panko.type.title, color = c.text)
+                Text(if (s.demoRing) "Simulated ring" else s.ringLabel ?: s.ringAddress ?: "Ring", style = Panko.type.title, color = c.text)
                 val status = when {
                     live.serviceError != null -> "Not running: ${live.serviceError}"
                     live.syncing -> "Connected · syncing"
@@ -367,12 +368,35 @@ private fun DeviceCard(s: AppSettings, live: LiveRing, nowUtc: Long, actions: Ri
         InfoLine("Firmware", live.firmware?.let { "V" + it.substringAfterLast('V') } ?: "–")
         if (live.streaming && live.sensorHz > 0) InfoLine("Motion stream", "%.0f a second, measured".format(live.sensorHz))
         InfoLine("Address", live.mac ?: s.ringAddress ?: "–")
+        if (s.ringAddress != null && !s.demoRing) SettingRow("Ring name", s.ringNickname ?: "Not set",
+            "What Panko calls this ring, so you can tell your rings apart. Kept on this phone.", onClick = actions.nameRing)
+        if (s.ringAddress != null && !s.demoRing) SettingRow("Ring colour", s.ringColour.label.replaceFirstChar { it.uppercase() },
+            "Which ring the picture at the top shows. A ring on Panko's firmware doesn't say its colour, so you pick it.", onClick = actions.colourRing)
         if (s.hasRing && !s.demoRing) SettingRow("Update firmware", null, "Send a firmware file (.bin) from this phone to the ring",
             onClick = actions.updateFirmware)
         // the firmware's feature list is the vendor's generic app menu, not what this ring can do; only Developer shows it
         // actions, not places: no chevron
         if (live.connected) SettingRow("Disconnect", null, "Until you connect again; JRing can use the ring meanwhile", chevron = false, onClick = actions.disconnect)
         else if (!connecting && !s.demoRing) SettingRow("Forget this ring", null, "Panko stops connecting to it. Your data stays.", chevron = false, onClick = actions.forget)
+    }
+}
+
+/** Shown only for a ring that keeps losing its link and getting it straight back ([panko.core.LinkDrops]). */
+@Composable
+private fun DropsOftenCard(times: Int) {
+    val c = Panko.colors
+    PankoCard(padding = PaddingValues(Space.xl)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PankoIcon(R.drawable.ic_info, null, tint = c.warn, size = 20.dp)
+            Spacer(Modifier.width(Space.m))
+            CardTitle("This ring loses its connection often")
+        }
+        Spacer(Modifier.height(Space.s))
+        Text("In the last 6 hours Panko lost this ring and got it straight back $times times. Your readings are safe: the ring " +
+            "keeps recording and Panko collects them when it reconnects.", style = Panko.type.body, color = c.textMuted)
+        Spacer(Modifier.height(Space.s))
+        Text("If it keeps happening with the ring charged and your phone close by, it might be a fault in this particular ring. " +
+            "Most rings hold their connection for hours at a time.", style = Panko.type.body, color = c.textMuted)
     }
 }
 
@@ -396,15 +420,15 @@ private fun StatusDot(connected: Boolean) {
  * breathing with ripples spreading from the band while it charges, still once it's charged.
  */
 @Composable
-private fun RingHero(live: LiveRing, hasRing: Boolean) {
+private fun RingHero(live: LiveRing, hasRing: Boolean, colour: panko.core.RingCatalog.Colour) {
     val c = Panko.colors
     val charging = hasRing && live.connected && live.charging
     val onCharger = hasRing && live.connected && live.onCharger
     val tint = if (onCharger) c.good else c.primary
     Row(Modifier.fillMaxWidth().height(220.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1.15f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-            if (charging && animationsOn()) ChargePulse(tint) else RingGlow(tint, 1f)
-            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.ring_photo), "Your ring", Modifier.size(190.dp))
+            if (charging && panko.app.ui.components.animationsOn()) ChargePulse(tint) else RingGlow(tint, 1f)
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(ringPicture(colour)), "Your ring, ${colour.label}", Modifier.size(200.dp))
         }
         Column(Modifier.weight(1f).padding(start = Space.m)) {
             if (hasRing && live.battery != null) {
@@ -459,13 +483,6 @@ private fun ChargePulse(tint: androidx.compose.ui.graphics.Color) {
 }
 
 private const val PULSE_MS = 2_400
-
-/** False when the phone's animations are off (Developer options or Remove animations): show the still glow. Read once per screen visit. */
-@Composable
-private fun animationsOn(): Boolean {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    return remember { runCatching { android.provider.Settings.Global.getFloat(ctx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }.getOrDefault(1f) > 0f }
-}
 
 /** How much room Panko takes, what it is, and a way to move the debug logs off the phone. */
 @Composable
@@ -536,3 +553,12 @@ const val ABOUT_PANKO = "Panko is a free passion project by UsuCap.io. No ads, n
     "Open source under the Apache License 2.0. Your ring, your data: everything stays on this phone."
 const val NOT_ENDORSED = "Panko is not made, endorsed or supported by Anko, Kmart Australia, Wesfarmers, the ring's maker or the JRing " +
     "app. Anko and Kmart are trademarks of their owners and are named only to say which ring Panko works with."
+/**
+ * The picture of a ring in [colour]: a render of Panko's own 3D model of the ring (design/ring-3d), one per colour
+ * Kmart sells. The model is drawn from the Large black ring; the three differ only in the metal.
+ */
+fun ringPicture(colour: panko.core.RingCatalog.Colour): Int = when (colour) {
+    panko.core.RingCatalog.Colour.BLACK -> R.drawable.ring_black
+    panko.core.RingCatalog.Colour.SILVER -> R.drawable.ring_silver
+    panko.core.RingCatalog.Colour.ROSE_GOLD -> R.drawable.ring_rose_gold
+}

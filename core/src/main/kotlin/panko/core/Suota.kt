@@ -58,6 +58,12 @@ class FirmwareImage private constructor(val bytes: ByteArray, val version: Strin
         /** The firmware number from the ring's device info ("00010058V209" → 209), or null before it has answered. */
         fun ringNumber(firmware: String?): Int? = firmware?.substringAfterLast('V', "")?.toIntOrNull()
 
+        /** How a firmware number is written for people: Panko's own are "1.223", stock ones "V116". */
+        fun numberLabel(number: Int): String = if (number >= 200) "1.$number" else "V$number"
+
+        /** [numberLabel] of what the ring reports, or null before it has answered. */
+        fun ringLabel(firmware: String?): String? = ringNumber(firmware)?.let(::numberLabel)
+
         /** True when the ring reports a device code Panko's firmware is tested on ([RingModel.TESTED]). */
         fun ringTakesPanko(firmware: String?): Boolean = RingModel.code(firmware) in RingModel.TESTED
     }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.rememberScrollState
 import panko.app.ui.components.TabHeader
 import panko.app.ui.components.Sparkline
 import panko.app.ui.components.Pill
+import panko.app.ui.components.Kind
+import panko.app.ui.components.HowWeKnow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -21,9 +23,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,15 +48,16 @@ import panko.app.data.HeartState
 import panko.app.ring.LiveRing
 import panko.app.ui.Format
 import panko.app.ui.components.CardTitle
-import panko.app.ui.components.DayStepper
 import panko.app.ui.components.HeartDayChart
-import panko.app.ui.components.LegendDot
-import panko.app.ui.components.Overline
+import panko.app.ui.components.HeartSpan
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.semantics
 import panko.app.ui.components.PankoCard
-import panko.app.ui.components.Hairline
 import panko.app.ui.components.PankoIcon
-import panko.app.ui.components.PrimaryButton
-import panko.app.ui.components.ScreenHeader
 import panko.app.ui.components.SecondaryButton
 import panko.app.ui.components.SettingRow
 import panko.app.ui.components.Space
@@ -94,19 +94,16 @@ data class HeartActions(
 )
 
 /**
- * Body on one screen: the day's heart rate, a spot check, and (from firmware V120) temperature. Body signals, the
- * trends and your own readings are listed under "More about this day", each row opening its own sheet.
+ * The body today: heart rate, how you feel, energy, a spot check and (from firmware V120) temperature; then the
+ * slower signals: your own readings, resting heart rate, the night dip, variability, tension and fitness.
  */
 @Composable
 fun HeartScreen(state: HeartState?, live: LiveRing, today: LocalDate, zone: ZoneId, batteryGuard: Boolean, actions: HeartActions,
                 nowUtc: Long = System.currentTimeMillis() / 1000) {
-    // the row of "More about this day" whose sheet is open
-    var open by remember { mutableStateOf<String?>(null) }
     var notWorn by remember { mutableStateOf(false) }
-    val more = if (state != null) moreAboutBody(state, zone, nowUtc, actions) { open = null } else emptyList()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = Space.gutter, end = Space.gutter, top = Space.l, bottom = panko.app.ui.components.floatingNavClearance()),
+            .padding(start = Space.gutter, end = Space.gutter, top = Space.l, bottom = panko.app.ui.components.bottomNavClearance()),
         verticalArrangement = Arrangement.spacedBy(Space.m),
     ) {
         TabHeader("Body", state?.let { Format.day(it.date, today) }, state?.date?.takeIf { it >= today.minusDays(1) }?.let { Format.shortDate(it) },
@@ -118,44 +115,16 @@ fun HeartScreen(state: HeartState?, live: LiveRing, today: LocalDate, zone: Zone
         state.energy?.let { EnergyCard(it, zone, nowUtc) }
         if (state.date == today) MeasureCard(live, actions)
         TemperatureCard(state.temperature, live, state.yours, state.date == today, actions, nowUtc)
-        MoreCard("More about this day", more, actions.trends) { open = it }
+        YourReadingsCard(state.yours, zone, nowUtc, onAdd = { actions.addReading(panko.core.ManualReading.Kind.TEMPERATURE) }, onRemove = actions.removeReading)
+        SignalsCard(state.signals)
+        RestingTrendCard(state)
+        state.nightDip?.let { NightDipCard(it, state.date) }
+        state.hrvStatus?.let { HrvStatusCard(it) }
+        TensionCard(state.tension, state.tensionLearning)
+        CardioCard(state.cardio)
+        actions.trends?.let { TrendsRow(it) }
     }
-    MoreSheet(more, open) { open = null }
     if (notWorn && state != null) NotWornSheet(state, zone, nowUtc, actions) { notWorn = false }
-}
-
-/**
- * The rows under the day's cards: each with the one line that says whether it's worth opening. [close] shuts the
- * open sheet, for "Add" in Your readings, which opens the reading sheet instead.
- */
-internal fun moreAboutBody(s: HeartState, zone: ZoneId, nowUtc: Long, actions: HeartActions, close: () -> Unit): List<MoreItem> = buildList {
-    val signals = s.signals
-    add(MoreItem("Body signals", when {
-        signals == null -> "After a night with the ring on"
-        signals.learning -> "Learning your usual nights"
-        signals.level == panko.core.BodySignals.Level.CLEAR && signals.raised.isNotEmpty() -> "Mostly as usual"
-        else -> signals.level.label
-    }) { SignalsCard(signals) })
-    s.hrvStatus?.let { r -> add(MoreItem("Variability status", r.status?.label ?: if (r.learning) "Learning your usual" else null) { HrvStatusCard(r) }) }
-    s.nightDip?.let { t ->
-        add(MoreItem("Night heart-rate dip", t.nights.lastOrNull { it.date == s.date }?.let { "${it.dipPct.roundToInt()} % on this night" }
-            ?: "No figure for this night") { NightDipCard(t, s.date) })
-    }
-    val tension = s.tension
-    add(MoreItem("Calm and tension", when {
-        s.tensionLearning -> "Learning your heart rate at rest"
-        tension == null || tension.total == 0 -> "No still time with a heart rate yet"
-        else -> panko.core.DayTension.State.entries.joinToString(" · ") { "${it.label} ${tension.percent(it)}%" }
-    }) { TensionCard(tension, s.tensionLearning) })
-    add(MoreItem("Cardio fitness", s.cardio?.let { "VO2 max ${oneDecimal(it.vo2)}, an estimate" }
-        ?: "After ${panko.core.CardioFitness.MIN_NIGHTS} nights with the ring on in two weeks") { CardioCard(s.cardio) })
-    add(MoreItem("Resting heart rate · 30 nights", s.restingRange?.let { "Your usual: ${it.low.toInt()}–${it.high.toInt()} bpm" }
-        ?: "After a few nights with the ring on") { RestingTrendCard(s) })
-    val n = s.yours.recent.size
-    add(MoreItem("Your readings", when (n) { 0 -> "From your thermometer, cuff, scale or oximeter"; 1 -> "1 in the last 30 days"; else -> "$n in the last 30 days" }) {
-        YourReadingsCard(s.yours, zone, nowUtc, onAdd = { close(); actions.addReading(panko.core.ManualReading.Kind.TEMPERATURE) },
-            onRemove = actions.removeReading)
-    })
 }
 
 @Composable
@@ -166,11 +135,11 @@ private fun DayCard(s: HeartState, zone: ZoneId) {
     var touching by remember { mutableStateOf(false) }
     LaunchedEffect(touching, picked) { if (!touching && picked != null) { delay(3_000); picked = null } }
     PankoCard {
-        CardTitle("Heart rate")
+        CardTitle("Heart rate", kind = Kind.MEASURED)
         Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(s.restingHr?.toString() ?: s.lowest?.toString() ?: "–", style = Panko.type.display, color = c.heart)
+                    Text(s.restingHr?.toString() ?: s.lowest?.toString() ?: "–", style = Panko.type.display, color = c.text)
                     Spacer(Modifier.width(Space.s))
                     Text(if (s.restingHr != null) "resting" else "lowest", style = Panko.type.label, color = c.textMuted, modifier = Modifier.padding(bottom = 8.dp))
                 }
@@ -187,18 +156,17 @@ private fun DayCard(s: HeartState, zone: ZoneId) {
             }
         }
         Spacer(Modifier.height(Space.m))
-        if (s.minutes.isEmpty() && s.spots.isEmpty()) {
+        if (s.minutes.isEmpty() && s.spots.isEmpty() && s.moving.isEmpty() && s.phoneMoving.isEmpty() && s.activities.all { it.line.isEmpty() }) {
             Box(Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) {
                 Text("No heart rate recorded this day.", style = Panko.type.body, color = c.textMuted)
             }
         } else {
-            HeartDayChart(s.dayStartUtc, s.minutes, s.spots, restingBand = s.restingRange, selected = picked,
+            HeartDayChart(s.dayStartUtc, s.minutes, s.spots, restingBand = s.restingRange, moving = s.moving, phoneMoving = s.phoneMoving,
+                activities = s.activities.map { HeartSpan(it.startUtc, it.endUtc, it.line, band = !it.stream) }, selected = picked,
                 onExplore = { picked = it; touching = true }, onExploreEnd = { touching = false })
-            Row(Modifier.padding(top = Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.l)) {
-                if (s.spots.isNotEmpty()) LegendDot(c.heart, "Spot checks", hollow = true)
-                if (s.restingRange != null) LegendDot(c.ready.copy(alpha = 0.5f), "Your usual resting")
-            }
         }
+        Spacer(Modifier.height(Space.m))
+        HeartKey(s, zone)
         Spacer(Modifier.height(Space.m))
         // the day's last blood-oxygen check sits beside the heart figures rather than on a row of its own
         val spo2 = s.spo2.lastOrNull()?.second
@@ -208,6 +176,91 @@ private fun DayCard(s: HeartState, zone: ZoneId) {
             Triple(s.highest?.toString() ?: "–", "highest", null),
             spo2?.let { Triple("$it%", "SpO₂", c.oxygen) },
         ).toTypedArray())
+        HowWeKnow(null,
+            "Resting" to "The lowest heart rate you held for a few readings in a row while asleep. It is measured from pulses of green light on your finger, not from the heart's electrical signal.",
+            "Left out" to "Readings taken while your hand moved, and lone jumps far from the readings around them.",
+            "Code" to "core/HeartFilter.kt")
+    }
+}
+
+private enum class KeyMark { LINE, RING, FAINT, PHONE_DOT, ACTIVITY, STREAM, BAND }
+
+/**
+ * What every mark on the day's chart is, how many there are and whether it counts in lowest, average and highest:
+ * always on the card, never behind a tap. The four kinds of reading are listed even on a day without any, so the
+ * difference between a single reading and an activity is there to read before you need it.
+ */
+@Composable
+private fun HeartKey(s: HeartState, zone: ZoneId) {
+    val c = Panko.colors
+    // an activity has a start and a stop of your own; a stream (continuous reading) runs by itself in half-hour pieces
+    val acts = s.activities.filter { !it.stream }
+    val streamed = s.activities.filter { it.stream }.sumOf { it.line.size }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        Text("What's on this graph", style = Panko.type.label, color = c.text)
+        // one box for each answer to "does it count?", so the answer belongs to the box and not to a word beside the text
+        KeyGroup("Counted in lowest, average and highest", c.good) {
+            KeyRow(KeyMark.LINE, "Automatic readings", "The ring measures by itself while your hand is still.", s.minutes.size)
+            KeyRow(KeyMark.RING, "Readings you started", "From Measure, on this page.", s.spots.size)
+        }
+        KeyGroup("Shown, not counted", c.textMuted) {
+            KeyRow(KeyMark.FAINT, "Read while moving", "Your hand was moving: this can be your arm's swing, not your pulse.", s.moving.size)
+            if (s.phoneMoving.isNotEmpty()) KeyRow(KeyMark.PHONE_DOT, "Moving readings, new method",
+                "Worked out by your phone from the ring's signal while your hand moved. On trial.", s.phoneMoving.size)
+            if (streamed > 0) KeyRow(KeyMark.STREAM, "Continuous reading",
+                "The ring streams all day and your phone follows your heart rate. One value a minute, only when it is sure.", streamed)
+            KeyRow(KeyMark.ACTIVITY, "Activities you started",
+                if (acts.isEmpty()) "Start one on Activity: the ring streams its signal and your phone follows your heart rate through the movement."
+                else acts.joinToString("\n") { a ->
+                    val min = ((a.endUtc - a.startUtc) / 60).toInt()
+                    "${a.label} ${Format.time(a.startUtc, zone)}, $min min: " +
+                        (if (a.average != null) "average ${a.average}, highest ${a.highest}" else "no heart rate found")
+                }, acts.size)
+            if (s.restingRange != null) KeyRow(KeyMark.BAND, "Your usual resting", "Where your resting heart rate has sat over the last 90 days.", null)
+        }
+        if (s.spikes > 0) Text("Left out: ${s.spikes} lone ${if (s.spikes == 1) "jump" else "jumps"} far from the readings around ${if (s.spikes == 1) "it" else "them"}.",
+            style = Panko.type.caption, color = c.textMuted)
+        Text("A single reading can't be trusted while you move. To follow your heart rate on the move, start an activity.",
+            style = Panko.type.caption, color = c.textMuted)
+    }
+}
+
+@Composable
+private fun KeyGroup(title: String, color: androidx.compose.ui.graphics.Color, rows: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panko.colors.surfaceRaised).padding(Space.m),
+        verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        Text(title, style = Panko.type.label, color = color)
+        rows()
+    }
+}
+
+@Composable
+private fun KeyRow(mark: KeyMark, name: String, what: String, count: Int?) {
+    val c = Panko.colors
+    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.Top) {
+        Canvas(Modifier.padding(top = 3.dp).size(width = 22.dp, height = 12.dp)) {
+            val mid = Offset(size.width / 2, size.height / 2)
+            when (mark) {
+                KeyMark.LINE -> drawLine(c.heart, Offset(0f, mid.y), Offset(size.width, mid.y), 2.dp.toPx(), cap = StrokeCap.Round)
+                KeyMark.RING -> drawCircle(c.heart, 4.dp.toPx(), mid, style = Stroke(2.5.dp.toPx()))
+                KeyMark.FAINT -> drawCircle(c.heart.copy(alpha = if (c.isDark) 0.45f else 0.75f), 2.5.dp.toPx(), mid)
+                KeyMark.PHONE_DOT -> drawCircle(c.accent, 3.dp.toPx(), mid)
+                KeyMark.STREAM -> drawLine(c.accent, Offset(0f, mid.y), Offset(size.width, mid.y), 2.dp.toPx(), cap = StrokeCap.Round)
+                KeyMark.ACTIVITY -> {
+                    drawRect(c.accent.copy(alpha = if (c.isDark) 0.22f else 0.16f))
+                    drawLine(c.accent, Offset(2.dp.toPx(), mid.y), Offset(size.width - 2.dp.toPx(), mid.y), 2.dp.toPx(), cap = StrokeCap.Round)
+                }
+                KeyMark.BAND -> drawRect(c.usual.copy(alpha = 0.6f), Offset(0f, 2.dp.toPx()), Size(size.width, size.height - 4.dp.toPx()))
+            }
+        }
+        Spacer(Modifier.width(Space.s))
+        Column(Modifier.weight(1f)) {
+            Text(name, style = Panko.type.label, color = c.text)
+            Text(what, style = Panko.type.caption, color = c.textMuted)
+        }
+        // the count in a column of its own, clear of the words
+        Text(count?.toString() ?: "", style = Panko.type.label, color = c.text, textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            modifier = Modifier.padding(start = Space.l).width(36.dp))
     }
 }
 
@@ -228,7 +281,7 @@ private fun TemperatureCard(t: panko.app.data.TemperatureDay?, live: LiveRing, y
     val est = chip?.let { model?.estimate(it) }
     val fever = est?.fever == true
     val offFinger = chip != null && chip < panko.core.BodyTemperature.WORN_MIN_C && model != null
-    val version = live.firmware?.filter(Char::isDigit)?.takeLast(3)?.toIntOrNull()
+    val version = live.firmwareNumber
     PankoCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp).clip(CircleShape).background((if (fever) c.warn else c.accent).copy(alpha = if (c.isDark) 0.16f else 0.12f)),
@@ -289,7 +342,7 @@ private fun TemperatureCard(t: panko.app.data.TemperatureDay?, live: LiveRing, y
 private fun MeasureCard(live: LiveRing, actions: HeartActions) {
     val c = Panko.colors
     val spot = live.spot
-    val version = live.firmware?.filter(Char::isDigit)?.takeLast(3)?.toIntOrNull()
+    val version = live.firmwareNumber
     val temperature = version == null || version >= 120
     PankoCard {
         CardTitle("Measure now")

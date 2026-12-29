@@ -96,13 +96,14 @@ fun ChoiceDialog(title: String, options: List<String>, selected: Int, onPick: (I
 }
 
 @Composable
-fun TextDialog(title: String, hint: String, onSave: (String) -> Unit, onDismiss: () -> Unit, initial: String = "", confirm: String = "Add") {
+fun TextDialog(title: String, hint: String, onSave: (String) -> Unit, onDismiss: () -> Unit, initial: String = "", confirm: String = "Add",
+               maxLength: Int = 40) {
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = Panko.colors.surface,
         title = { Text(title, style = Panko.type.title) },
         text = {
-            OutlinedTextField(text, { text = it.take(40) }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text(hint) },
+            OutlinedTextField(text, { text = it.take(maxLength) }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text(hint) },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank()) onSave(text) }),
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Panko.colors.primary, cursorColor = Panko.colors.primary))

@@ -33,6 +33,8 @@ data class LiveRing(
     val alignInfo: String = "",
     /** The last sync got no step history from the ring (firmware V116 issue). */
     val historyMissing: Boolean = false,
+    /** Times in the last few hours the ring dropped its link and came straight back ([panko.core.LinkDrops]). */
+    val quickDrops: Int = 0,
     val lastSyncUtc: Long = 0,
     /** When today's step and sleep history last arrived. */
     val lastHistoryUtc: Long = 0,
@@ -47,10 +49,24 @@ data class LiveRing(
     val chipTempAtUtc: Long = 0,
     /** When the ring last ended a reading because it saw no finger (firmware 1.215+, UTC seconds; 0 = not since connecting). */
     val notWornAtUtc: Long = 0,
+    /** A workout in progress, or the note left by the last one (saved, or why it did not start). */
+    val workout: Workout? = null,
 ) {
     val connected: Boolean get() = link == RingTransport.State.READY
+    /** The ring's firmware number ("00010058V209" → 209), or null before it has said. */
+    val firmwareNumber: Int? get() = panko.core.FirmwareImage.ringNumber(firmware)
     /** On the charger: charging, or charged and still in the case. Nobody is wearing it. */
     val onCharger: Boolean get() = charging || docked
+
+    /**
+     * [running]: started and not stopped. [recording]: the ring is sending its pulse right now (false while the link is
+     * down). [bpm] is the phone's figure ([panko.core.WorkoutHeart]); [held] = carried on from a moment ago; [ringBpm] is
+     * what the ring itself says (0 = nothing), shown beside it while the method is being proven.
+     */
+    data class Workout(val kind: panko.core.Workout.Kind, val startUtc: Long, val running: Boolean, val recording: Boolean, val bpm: Int? = null,
+                       val held: Boolean = false, val moving: Boolean = false, val quality: Float = 0f, val ringBpm: Int = 0, val message: String = "",
+                       /** The learned method ([panko.core.BeliefHeart]) running beside the current one: its value, whether it is confident, and whether light is on the sensor. */
+                       val newBpm: Int? = null, val newSure: Boolean = false, val sun: Boolean = false)
 
     data class Spot(val kind: SessionScheduler.Spot, val running: Boolean, val value: Int?, val message: String)
 }

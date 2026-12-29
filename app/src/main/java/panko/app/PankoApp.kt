@@ -9,7 +9,6 @@ import panko.app.data.Db
 import panko.app.data.Prefs
 import panko.app.data.ScreenEngine
 import panko.app.ring.RingService
-import java.io.File
 
 class PankoApp : Application() {
     lateinit var db: Db; private set

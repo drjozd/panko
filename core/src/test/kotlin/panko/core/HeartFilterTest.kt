@@ -28,6 +28,7 @@ class HeartFilterTest {
         val c = HeartFilter.clean(every(values), emptyMap())
         assertEquals(mapOf(minute(12) to HeartFilter.Reason.SPIKE, minute(30) to HeartFilter.Reason.SPIKE), c.hidden)
         assertEquals(38, c.shown.size)
+        assertTrue("a spike is not a moving reading", c.moving.isEmpty())
     }
 
     @Test fun aChangeThatLastsStays() {
@@ -62,6 +63,10 @@ class HeartFilterTest {
         for (i in listOf(10, 11, 12, 13, 14, 17, 18, 19, 20)) assertEquals("minute $i", HeartFilter.Reason.RHYTHM, c.hidden[minute(i)])
         assertTrue(minute(15) !in c.hidden && minute(16) !in c.hidden)
         assertEquals(9, c.hidden.size)
+        // left out of the figures, but handed over in time order to be drawn as "while moving"
+        assertEquals(listOf(10, 11, 12, 13, 14, 17, 18, 19, 20).map { minute(it) }, c.moving.map { it.first })
+        assertEquals(listOf(163, 165, 54, 109, 160, 166, 212, 104, 158), c.moving.map { it.second })
+        assertTrue(c.moving.none { it in c.shown })
     }
 
     @Test fun aFewStepsAreNotAWalk() {
@@ -84,6 +89,7 @@ class HeartFilterTest {
         )
         val c = HeartFilter.clean(every(values), emptyMap(), quality)
         assertEquals(mapOf(minute(3) to HeartFilter.Reason.MOVING), c.hidden)
+        assertEquals(listOf(minute(3) to 96), c.moving)
         assertEquals(HeartFilter.QUALITY_MOVING or 140, HeartFilter.quality(0x02, 140))
         assertEquals(37, HeartFilter.quality(0x00, 37))
         assertEquals(0, HeartFilter.quality(0, 0))

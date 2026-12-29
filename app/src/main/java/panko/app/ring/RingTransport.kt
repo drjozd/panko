@@ -29,11 +29,19 @@ interface RingTransport {
     val bluetoothOn: Boolean
     /** The last failure won't go away by retrying (not a ring, bad address, no permission): stop and say so. */
     val failedPermanently: Boolean get() = false
+    /** The permanent failure was a device without the ring service. On a ring that has worked before this is a
+     *  bad discovery over a poor link, not a wrong device, so the session keeps trying. */
+    val serviceMissing: Boolean get() = false
     fun connect(address: String, autoConnect: Boolean)
     fun close()
     fun send(p: ByteArray)
     /** Asks for the link's signal strength; the answer comes to [Listener.onRssi]. False if there's no link. */
     fun readRssi(): Boolean = false
+    /**
+     * Asks the phone for a fast link ([on]) or back to the normal one. The fast one moves a day of history several
+     * times quicker and costs the ring more power, so it is only held while a long sync runs.
+     */
+    fun fastLink(on: Boolean) {}
 }
 
 /**

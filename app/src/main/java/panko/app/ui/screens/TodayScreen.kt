@@ -2,41 +2,29 @@ package panko.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import panko.app.ui.components.RoundIconButton
-import panko.app.ui.components.HourBars
-import panko.app.ui.components.floatingNavClearance
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,40 +32,41 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import panko.app.ui.components.CalmBackdrop
-import panko.app.ui.components.DayPhase
 import panko.app.R
-import panko.app.data.ActivityCard
-import panko.app.data.HeartCard
 import panko.app.data.ReadyCard
 import panko.app.data.SleepCard
-import panko.app.data.Tag
 import panko.app.data.TodayState
 import panko.app.ring.LiveRing
 import panko.app.ring.RingTransport
 import panko.app.ui.Format
 import panko.app.ui.components.CardTitle
-import panko.app.ui.components.Hairline
-import panko.app.ui.components.Hypnogram
+import panko.app.ui.components.DayRing
+import panko.app.ui.components.DayRingModel
+import panko.app.ui.components.Kind
+import panko.app.ui.components.KindTag
+import panko.app.ui.components.LoopPart
+import panko.app.ui.components.RingPart
+import panko.app.ui.components.RingStage
+import panko.core.DayShape
+import panko.core.SleepScorer
 import panko.app.ui.components.PankoCard
 import panko.app.ui.components.PankoIcon
 import panko.app.ui.components.Pill
 import panko.app.ui.components.PrimaryButton
-import panko.app.ui.components.ProgressBar
-import panko.app.ui.components.ScoreRing
+import panko.app.ui.components.RoundIconButton
 import panko.app.ui.components.SecondaryButton
 import panko.app.ui.components.Space
-import panko.app.ui.components.Sparkline
+import panko.app.ui.components.bottomNavClearance
 import panko.app.ui.theme.Panko
 import java.time.ZoneId
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** What Today can ask the rest of the app to do. */
 data class TodayActions(
@@ -86,10 +75,13 @@ data class TodayActions(
     val openActivity: () -> Unit = {},
     val openRing: () -> Unit = {},
     val openSettings: () -> Unit = {},
-    val openGestures: () -> Unit = {},
     /** Opens the ring picker straight away (first run). */
     val findRing: () -> Unit = {},
-    val openReady: () -> Unit = {},
+    /** "Why did this change?" for this morning's Ready; null in previews. */
+    val whyReady: (() -> Unit)? = null,
+    val resetTuning: () -> Unit = {},
+    /** The tag sheet, with the caffeine buttons and readings from other devices. */
+    val openTags: () -> Unit = {},
     val explainHistory: () -> Unit = {},
     val sync: () -> Unit = {},
     val addTag: (String) -> Unit = {},
@@ -103,78 +95,174 @@ data class TodayActions(
 )
 
 /**
- * Today fits one screen: the greeting, the three scores with one sentence about them, then a tile each for heart,
- * steps and last night. Each tile opens its tab; the tiles share whatever height is left, so nothing needs a scroll
- * on a normal phone (a small one still scrolls rather than squash). Tags live behind the + beside the navigation.
+ * Today is the day itself, drawn as one ring ([DayRing]) with Ready in the middle. Under it, in the same colours, the
+ * same day in words and numbers, then how Ready adds up, tonight, and your tags. Nothing waits behind a tap: the ring
+ * and the rows only lead to the pages with more of the same.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodayScreen(state: TodayState?, live: LiveRing, nowUtc: Long, zone: ZoneId, actions: TodayActions, hasRing: Boolean = true,
-                profileComplete: Boolean = true, userName: String? = null) {
+                profileComplete: Boolean = true, userName: String? = null, stage: RingStage = remember { RingStage() }) {
     PullToRefreshBox(isRefreshing = live.syncing, onRefresh = actions.sync, modifier = Modifier.fillMaxSize()) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val clearance = floatingNavClearance()
-            val statusBar = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-            // greeting 160, scores ~212, a banner or prompt ~56 when shown, the gaps; the two tile rows share the rest.
-            // Below 168 dp a tile's chart gets squashed, so a short phone scrolls instead.
-            val notice = if (hasRing && (live.historyMissing || !profileComplete)) 56.dp + Space.m else 0.dp
-            val tileH = ((maxHeight - statusBar - 160.dp - 212.dp - notice - Space.m * 4 - clearance) / 2).coerceIn(168.dp, 230.dp)
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = Space.gutter, end = Space.gutter, bottom = clearance),
-                verticalArrangement = Arrangement.spacedBy(Space.m),
-            ) {
-                val now = java.time.Instant.ofEpochSecond(nowUtc).atZone(zone)
-                Greeting(now.hour, userName, Format.longDate(state?.date ?: now.toLocalDate()), actions.setName) {
-                    RingStatus(live, actions.openRing)
-                    Spacer(Modifier.width(Space.s))
-                    RoundIconButton(R.drawable.ic_settings, "Settings", onClick = actions.openSettings)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = Space.gutter, end = Space.gutter, top = Space.s, bottom = bottomNavClearance()),
+            verticalArrangement = Arrangement.spacedBy(Space.m),
+        ) {
+            val now = java.time.Instant.ofEpochSecond(nowUtc).atZone(zone)
+            Header(now.hour, userName, Format.shortDate(state?.date ?: now.toLocalDate()), live, actions)
+            if (!hasRing) { WelcomeCard(actions); return@Column }
+            if (live.historyMissing) HistoryBanner(actions.explainHistory)
+            else if (!profileComplete) ProfilePrompt(actions.setUpProfile)
+            if (state == null) { Text("Reading your data…", style = Panko.type.body, color = Panko.colors.textMuted); return@Column }
+            val model = remember(state) { ringOf(state) }
+            SideEffect { stage.model = model }
+            DayRing(model, stage, { part -> when (part) {
+                LoopPart.SLEEP -> actions.openSleep(); LoopPart.HEART -> actions.openHeart(); LoopPart.STEPS -> actions.openActivity() } },
+                Modifier.align(Alignment.CenterHorizontally).bleed(Space.l))
+            state.insight?.let { Text(it, style = Panko.type.title, color = Panko.colors.text) }
+            DayInWords(state, live, nowUtc, zone, actions)
+            state.rest?.let { RestModeCard(it, actions.setRestMode) }
+            ReadySection(state.ready, state.tuning, actions.whyReady, actions.resetTuning)
+            state.bedtime?.let { b ->
+                PankoCard {
+                    CardTitle("Tonight", kind = Kind.ESTIMATED)
+                    Spacer(Modifier.height(Space.xs))
+                    Text("Bed between ${Format.clock(b.startMin)} and ${Format.clock(b.endMin)}", style = Panko.type.number, color = Panko.colors.text)
+                    Text("To wake rested at your usual ${Format.clock(b.typicalWakeMin)}. The sum behind it is under Habits, on Sleep.",
+                        style = Panko.type.caption, color = Panko.colors.textMuted, modifier = Modifier.padding(top = Space.xs))
                 }
-                if (!hasRing) { WelcomeCard(actions); ScoresPreview(); return@Column }
-                if (live.historyMissing) HistoryBanner(actions.explainHistory)
-                else if (!profileComplete) ProfilePrompt(actions.setUpProfile)
-                if (state == null) { PankoCard { Text("Reading your data…", style = Panko.type.body, color = Panko.colors.textMuted) }; return@Column }
-                LeadCard(state, actions)
-                state.rest?.let { RestModeCard(it, actions.setRestMode) }
-                Row(Modifier.fillMaxWidth().height(tileH), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                    HeartTile(state.heart, live, nowUtc, actions.openHeart, Modifier.weight(1f).fillMaxHeight())
-                    StepsTile(state.activity, actions.openActivity, Modifier.weight(1f).fillMaxHeight())
-                }
-                SleepTile(state, live, zone, actions.openSleep, Modifier.fillMaxWidth().height(tileH))
             }
+            TagsSection(state, actions)
         }
     }
 }
 
-/**
- * The top of Today: a quiet drawn landscape that follows the time of day, with a greeting (by name, once you've
- * given one) and the date. It bleeds past the page margins so the scene runs edge to edge.
- */
-@Composable
-private fun Greeting(hour: Int, name: String?, date: String, setName: () -> Unit, trailing: @Composable () -> Unit) {
-    val c = Panko.colors
-    val phase = DayPhase.of(hour)
-    // "good night" is a goodbye: late evening stays "good evening", and after midnight it's a gentler nudge
-    val hello = when {
-        phase == DayPhase.MORNING -> "Good morning"
-        phase == DayPhase.DAY -> "Good afternoon"
-        hour >= 17 -> "Good evening"
-        else -> "Still up"
+/** Today as [DayRing] draws it: its shape, and what to say about each part. */
+internal fun ringOf(s: TodayState): DayRingModel {
+    val night = s.sleep as? SleepCard.Night
+    val short = night?.let { it.needMin - it.asleepMin } ?: 0
+    val ups = night?.let { SleepScorer.longWakeUps(it.stages) } ?: 0
+    val sleep = if (night == null) RingPart("–", "–", "asleep", "no night yet") else RingPart(
+        "~" + Format.duration(night.asleepMin), "~" + Format.duration(night.asleepMin), "asleep of ${Format.duration(night.needMin)}",
+        listOfNotNull(if (short > 0) null else "all you need", when (ups) { 0 -> "never up for long"; 1 -> "up once"; else -> "up $ups times" }).joinToString(", "))
+    val d = s.shape.heartDelta
+    val heart = when {
+        d != null -> RingPart(if (d == 0) "as usual" else "${abs(d)} ${if (d > 0) "above" else "below"} usual", if (d > 0) "+$d" else if (d < 0) "−${-d}" else "±0",
+            "bpm while asleep", "against your usual")
+        night == null -> RingPart("–", "–", "bpm while asleep", "no night yet")
+        else -> RingPart("learning", "–", "bpm while asleep", "learning your usual")
     }
-    val statusBar = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    Box(Modifier.bleed(Space.gutter).height(160.dp + statusBar)) {
-        CalmBackdrop(phase, Modifier.matchParentSize())
-        Column(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = Space.m + statusBar)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Logo(Modifier.height(40.dp))
-                Spacer(Modifier.weight(1f))
-                trailing()   // status pill and settings sit at the right edge
+    val a = s.activity
+    val steps = RingPart(Format.steps(a.steps), Format.steps(a.steps), if (a.resting) "steps" else "steps of ${Format.steps(a.goal)}",
+        if (a.resting) "rest mode, no goal" else if (a.steps >= a.goal) "goal reached" else "${Format.steps(a.goal - a.steps)} to go")
+    val ready = s.ready
+    val score = when (ready) { is ReadyCard.Ready -> ready.score.value; is ReadyCard.Calibrating -> ready.score?.value; is ReadyCard.Unavailable -> null }
+    return DayRingModel(sleep, heart, steps, s.shape, score?.toString() ?: "–", "Ready",
+        when (ready) { is ReadyCard.Ready -> ready.score.verdict.lowercase(); is ReadyCard.Calibrating -> "learning you"; is ReadyCard.Unavailable -> "no night yet" })
+}
+
+/** The wordmark, the ring's state and settings; under them the greeting and the date. */
+@Composable
+private fun Header(hour: Int, name: String?, date: String, live: LiveRing, actions: TodayActions) {
+    val c = Panko.colors
+    // "good night" is a goodbye: late evening stays "good evening", and after midnight it's a gentler nudge
+    val hello = when (hour) { in 5..10 -> "Good morning"; in 11..16 -> "Good afternoon"; in 17..23 -> "Good evening"; else -> "Still up" }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Logo(Modifier.height(40.dp))
+            Spacer(Modifier.weight(1f))
+            RingStatus(live, actions.openRing)
+            Spacer(Modifier.width(Space.s))
+            RoundIconButton(R.drawable.ic_settings, "Settings", onClick = actions.openSettings)
+        }
+        Row(Modifier.fillMaxWidth().padding(top = Space.s), verticalAlignment = Alignment.CenterVertically) {
+            if (name.isNullOrBlank()) Text("$hello. Tap to add your name", style = Panko.type.bodyStrong, color = c.text,
+                modifier = Modifier.weight(1f).clickable(role = Role.Button, onClick = actions.setName))
+            else Text("$hello, $name", style = Panko.type.bodyStrong, color = c.text, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(date, style = Panko.type.label, color = c.textMuted, modifier = Modifier.padding(start = Space.m))
+        }
+    }
+}
+
+/** The ring's key and the day's numbers at once: each colour, what it is and how much of it there was. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DayInWords(state: TodayState, live: LiveRing, nowUtc: Long, zone: ZoneId, actions: TodayActions) {
+    val c = Panko.colors
+    PankoCard {
+        when (val s = state.sleep) {
+            is SleepCard.Night -> {
+                DayRow(c.sleep, "Sleep", "${Format.approxRange(s.onsetUtc, s.wakeUtc, zone)}\nScore ${s.score.value}, ${s.score.verdict.lowercase()}",
+                    "~" + Format.duration(s.asleepMin), actions.openSleep)
             }
-            Text(date, style = Panko.type.label, color = c.textMuted, modifier = Modifier.padding(top = Space.m))
-            val noName = name.isNullOrBlank()
-            Text(if (noName) hello else "$hello, $name", style = Panko.type.headline.copy(fontSize = 28.sp, lineHeight = 34.sp), color = c.text,
-                maxLines = 2, modifier = Modifier.padding(top = 2.dp).then(if (noName) Modifier.clickable(onClick = setName) else Modifier))
-            if (noName) Text("Tap to add your name", style = Panko.type.label.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), color = c.text,
-                modifier = Modifier.padding(top = 2.dp).clickable(onClick = setName))
+            is SleepCard.None -> DayRow(c.sleep, "Sleep", if (live.historyMissing) "Paused: ${s.reason}" else s.reason, "–", actions.openSleep)
+        }
+        panko.app.ui.components.Hairline()
+        val h = state.heart
+        val spot = live.spot?.takeIf { it.running && it.kind == panko.core.SessionScheduler.Spot.HEART_RATE }
+        DayRow(c.heart, "Heart rate", when {
+            spot != null -> spot.message
+            h.latestUtc != null -> "Read ${Format.ago(h.latestUtc, nowUtc)}" + (h.restingHr?.let { "\nResting $it last night" } ?: "")
+            else -> "No reading yet today"
+        }, (spot?.value ?: h.latestBpm)?.let { "$it bpm" } ?: "–", actions.openHeart)
+        panko.app.ui.components.Hairline()
+        val a = state.activity
+        DayRow(c.accent, "Steps", if (a.resting) "Rest mode · ${Format.km(a.km)}" else "Of ${Format.steps(a.goal)} · ${Format.km(a.km)}\nActivity ${a.score.value}, ${a.score.verdict.lowercase()}",
+            Format.steps(a.steps), actions.openActivity)
+        panko.app.ui.components.Hairline()
+        RingRules((state.sleep as? SleepCard.Night)?.needMin ?: 480, state.activity.resting)
+        FlowRow(Modifier.padding(top = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.l), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            Kind.values().forEach { KindTag(it) }
+        }
+    }
+}
+
+/** How the day shapes the ring ([DayShape]), in words. */
+@Composable
+private fun RingRules(needMin: Int, resting: Boolean) {
+    val c = Panko.colors
+    Text("What shapes your ring", style = Panko.type.bodyStrong, color = c.text, modifier = Modifier.padding(top = Space.m))
+    @Composable fun rule(name: String?, color: Color, text: String) = Text(androidx.compose.ui.text.buildAnnotatedString {
+        if (name != null) { pushStyle(androidx.compose.ui.text.SpanStyle(color, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)); append(name); pop(); append(" ") }
+        append(text)
+    }, style = Panko.type.caption, color = c.textMuted, modifier = Modifier.padding(top = Space.xs))
+    rule(null, c.text, "A good day is a whole, thick, even ring. The pale band is a full day: where you see it, something was missing. An opening with no band wasn't measured.")
+    rule("Sleep", if (c.isDark) c.sleepLight else c.sleep, "from falling asleep to waking. Full is the ${Format.duration(needMin)} you need. Each time you were up for ${SleepScorer.LONG_WAKE_MIN} minutes or more cuts a notch where it happened.")
+    rule("Heart", c.heart, "through the same night, against your own last 30 nights. As calm as usual or calmer is full; each beat a minute above takes ${(DayShape.PER_BEAT * 100).roundToInt()}% off. It uses the night because by day the ring misses you while you move.")
+    rule("Steps", c.accent, if (resting) "from ${DayShape.STEPS_FROM_H} in the morning to midnight. In rest mode there is no goal, so the hours gone by are full."
+        else "from ${DayShape.STEPS_FROM_H} in the morning to midnight. Full is today's goal. Hours you moved bulge, hours you sat dip, hours to come are empty.")
+    rule(null, c.text, "These are Panko's own drawing rules, not a medical score, and the waves are only for looks. Press a colour to read it; let go to open its page.")
+}
+
+@Composable
+private fun DayRow(color: Color, name: String, detail: String, value: String, onClick: () -> Unit) {
+    val c = Panko.colors
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Open $name", onClick = onClick).padding(vertical = Space.s)
+        .semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.Top) {
+        Box(Modifier.padding(top = 3.dp).size(width = 8.dp, height = 40.dp).clip(RoundedCornerShape(4.dp)).background(color))
+        Spacer(Modifier.width(Space.m))
+        Column(Modifier.weight(1f)) {
+            Text(name, style = Panko.type.bodyStrong, color = c.text)
+            Text(detail, style = Panko.type.caption, color = c.textMuted)
+        }
+        Text(value, style = Panko.type.number.copy(fontSize = androidx.compose.ui.unit.TextUnit(22f, androidx.compose.ui.unit.TextUnitType.Sp)), color = c.text,
+            maxLines = 1, modifier = Modifier.padding(start = Space.m))
+        PankoIcon(R.drawable.ic_chevron_right, null, Modifier.padding(top = 5.dp), tint = c.textFaint, size = 20.dp)
+    }
+}
+
+/** Today's tags and the way to add one, a drink with caffeine or a reading from another device. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TagsSection(state: TodayState, actions: TodayActions) {
+    PankoCard {
+        CardTitle("Tags today")
+        Text("Tag what might change your night (coffee, alcohol, a late workout). Sleep shows what each one did.",
+            style = Panko.type.caption, color = Panko.colors.textMuted, modifier = Modifier.padding(top = Space.xs, bottom = Space.s))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            for (t in state.tagsToday) TagChip(t.name, selected = true, onClick = actions.openTags)
+            TagChip("Add a tag or reading", selected = false, icon = R.drawable.ic_add, onClick = actions.openTags)
         }
     }
 }
@@ -228,7 +316,7 @@ fun RingStatus(live: LiveRing, onClick: () -> Unit) {
         connecting -> "Connecting"
         else -> "Not connected"
     }
-    // a battery glyph, so "76%" next to three scores can't be read as a fourth score
+    // a battery glyph, so "76%" can't be read as a score
     val icon = when {
         live.connected && live.onCharger -> R.drawable.ic_bolt_fill
         live.connected && live.battery != null -> when { live.battery >= 80 -> R.drawable.ic_battery_full; live.battery >= 45 -> R.drawable.ic_battery_5_bar
@@ -239,28 +327,12 @@ fun RingStatus(live: LiveRing, onClick: () -> Unit) {
         icon = icon, onClick = onClick)
 }
 
-/** Before the first ring: where the three scores will appear, so the empty screen says what it's for. */
-@Composable
-private fun ScoresPreview() {
-    val c = Panko.colors
-    PankoCard(padding = PaddingValues(horizontal = Space.m, vertical = Space.xl)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            ScoreColumn("Ready", null, "how recovered", c.ready, R.drawable.ic_self_improvement, chevron = false) {}
-            ScoreColumn("Sleep", null, "last night", c.sleep, R.drawable.ic_bedtime, chevron = false) {}
-            ScoreColumn("Activity", null, "today so far", c.accent, R.drawable.ic_directions_walk, chevron = false) {}
-        }
-        Spacer(Modifier.height(Space.l))
-        Text("Your three scores appear here after the first night with the ring on.", style = Panko.type.body, color = c.textMuted,
-            modifier = Modifier.padding(horizontal = Space.s))
-    }
-}
-
 @Composable
 private fun WelcomeCard(actions: TodayActions) {
     val c = Panko.colors
     PankoCard {
         Text("Welcome to Panko", style = Panko.type.title, color = c.text)
-        Text("Connect your ring and Panko starts collecting steps, heart rate and sleep. Everything stays on this phone.",
+        Text("Connect your ring and Panko draws your day here as one ring: sleep, heart rate and steps. Everything stays on this phone.",
             style = Panko.type.body, color = c.textMuted, modifier = Modifier.padding(top = Space.xs))
         Spacer(Modifier.height(Space.l))
         Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -275,7 +347,7 @@ private fun WelcomeCard(actions: TodayActions) {
 private fun HistoryBanner(onExplain: () -> Unit) {
     val c = Panko.colors
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.warn.copy(alpha = if (c.isDark) 0.12f else 0.10f))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.warn.copy(alpha = if (c.isDark) 0.12f else 0.10f))
             .clickable(role = Role.Button, onClickLabel = "What can I do?", onClick = onExplain).padding(horizontal = Space.l, vertical = Space.m),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -289,156 +361,12 @@ private fun HistoryBanner(onExplain: () -> Unit) {
     }
 }
 
-/** Scores first, then the single most useful sentence. */
-@Composable
-private fun LeadCard(state: TodayState, actions: TodayActions) {
-    val c = Panko.colors
-    PankoCard(padding = PaddingValues(horizontal = Space.m, vertical = Space.l)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            val ready = state.ready
-            val readyValue = when (ready) { is ReadyCard.Ready -> ready.score.value; is ReadyCard.Calibrating -> ready.score?.value; else -> null }
-            val readyNote = when (ready) {
-                is ReadyCard.Ready -> ready.score.verdict
-                is ReadyCard.Calibrating -> "Learning you"
-                is ReadyCard.Unavailable -> NO_NIGHT
-            }
-            ScoreColumn("Ready", readyValue, readyNote, c.ready, R.drawable.ic_self_improvement, onClick = actions.openReady)
-            val sleep = state.sleep as? SleepCard.Night
-            ScoreColumn("Sleep", sleep?.score?.value, sleep?.score?.verdict ?: NO_NIGHT, c.sleep, R.drawable.ic_bedtime, onClick = actions.openSleep)
-            ScoreColumn("Activity", state.activity.score.value.takeUnless { state.activity.resting },
-                if (state.activity.resting) "Rest mode" else state.activity.score.verdict, c.accent, R.drawable.ic_directions_walk, onClick = actions.openActivity)
-        }
-        state.insight?.let { text ->
-            Spacer(Modifier.height(Space.s))
-            Hairline(Modifier.padding(horizontal = Space.s))
-            Text(text, style = Panko.type.label, color = c.text, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = Space.s, end = Space.s, top = Space.s))
-        }
-    }
-}
-
-/** One label for every score that has no night behind it. */
-private const val NO_NIGHT = "No night yet"
-
-@Composable
-private fun ScoreColumn(title: String, value: Int?, note: String, color: Color, icon: Int, chevron: Boolean = true, onClick: () -> Unit) {
-    Column(
-        Modifier.clip(RoundedCornerShape(20.dp))
-            .clickable(role = Role.Button, onClickLabel = "Open $title", onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = "$title ${value ?: "not available"}, $note" }
-            .padding(Space.s),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        ScoreRing(value, color, size = 72.dp, stroke = 7.dp) {
-            // no score: the metric's icon, faint, rather than a dash that reads like a minus sign
-            if (value != null) Text(value.toString(), style = Panko.type.number, color = Panko.colors.text)
-            else PankoIcon(icon, null, tint = Panko.colors.textFaint, size = 28.dp)
-        }
-        Spacer(Modifier.height(Space.xs))
-        // a chevron says each score opens its explanation (Ready has no tab of its own)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = Panko.type.bodyStrong, color = Panko.colors.text)
-            if (chevron) PankoIcon(R.drawable.ic_chevron_right, null, tint = Panko.colors.textFaint, size = 16.dp)
-        }
-        Text(note, style = Panko.type.caption, color = Panko.colors.textMuted, textAlign = TextAlign.Center)
-    }
-}
-
-/** A tinted bento tile: a small icon and title, then whatever the metric needs. The whole tile opens its tab. */
-@Composable
-private fun Tile(tint: Color, icon: Int, iconTint: Color, title: String, onClick: () -> Unit, modifier: Modifier,
-                 content: @Composable ColumnScope.() -> Unit) {
-    val c = Panko.colors
-    Column(
-        modifier.clip(RoundedCornerShape(24.dp)).background(tint)
-            .clickable(role = Role.Button, onClickLabel = "Open $title", onClick = onClick).padding(Space.l),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(32.dp).clip(CircleShape).background(c.surface.copy(alpha = if (c.isDark) 0.10f else 0.75f)), contentAlignment = Alignment.Center) {
-                PankoIcon(icon, null, tint = iconTint, size = 18.dp)
-            }
-            Spacer(Modifier.width(Space.s))
-            Text(title, style = Panko.type.label, color = c.textMuted, modifier = Modifier.weight(1f))
-            PankoIcon(R.drawable.ic_chevron_right, null, tint = c.textFaint, size = 18.dp)
-        }
-        content()
-    }
-}
-
-/** The metric's colour as a soft wash over the card surface. */
-@Composable
-private fun wash(color: Color): Color = color.copy(alpha = if (Panko.colors.isDark) 0.18f else 0.12f).compositeOver(Panko.colors.surface)
-
-@Composable
-private fun HeartTile(h: HeartCard, live: LiveRing, nowUtc: Long, onClick: () -> Unit, modifier: Modifier) {
-    val c = Panko.colors
-    val spot = live.spot?.takeIf { it.running && it.kind == panko.core.SessionScheduler.Spot.HEART_RATE }
-    Tile(wash(c.heart), R.drawable.ic_favorite_fill, c.heart, "Heart", onClick, modifier) {
-        Spacer(Modifier.height(Space.s))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text((spot?.value ?: h.latestBpm)?.toString() ?: "–", style = Panko.type.number, color = c.text)
-            Text(" bpm", style = Panko.type.label, color = c.textMuted, modifier = Modifier.padding(bottom = 4.dp))
-        }
-        Text(when {
-            spot != null -> spot.message
-            h.latestUtc != null -> Format.ago(h.latestUtc, nowUtc) + (h.restingHr?.let { " · resting $it" } ?: "")
-            else -> "No reading yet today"
-        }, style = Panko.type.caption, color = c.textMuted, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        Spacer(Modifier.weight(1f))
-        if (h.today.size >= 3) Sparkline(h.today, c.heart, Modifier.fillMaxWidth(), height = 40.dp)
-    }
-}
-
-@Composable
-private fun StepsTile(a: ActivityCard, onClick: () -> Unit, modifier: Modifier) {
-    val c = Panko.colors
-    Tile(wash(c.accent), R.drawable.ic_directions_walk, c.accent, "Steps", onClick, modifier) {
-        Spacer(Modifier.height(Space.s))
-        Text(Format.steps(a.steps), style = Panko.type.number, color = c.text)
-        Text(if (a.resting) "Rest mode · ${Format.km(a.km)}" else "of ${Format.steps(a.goal)} · ${Format.km(a.km)}", style = Panko.type.caption, color = c.textMuted, maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        Spacer(Modifier.weight(1f))
-        val hours = a.hourly
-        if (hours != null && hours.any { it > 0 }) HourBars(hours, c.accent, height = 48.dp)
-        else if (!a.resting) ProgressBar(a.steps.toFloat() / a.goal.coerceAtLeast(1), c.accent, height = 8.dp, track = c.surface.copy(alpha = 0.7f))
-    }
-}
-
-@Composable
-private fun SleepTile(state: TodayState, live: LiveRing, zone: ZoneId, onClick: () -> Unit, modifier: Modifier) {
-    val c = Panko.colors
-    val s = state.sleep
-    Tile(wash(c.sleep), R.drawable.ic_bedtime_fill, c.sleep, "Last night", onClick, modifier) {
-        Spacer(Modifier.height(Space.s))
-        when (s) {
-            is SleepCard.Night -> {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(Format.duration(s.asleepMin), style = Panko.type.number, color = c.text)
-                    Text("  " + Format.approxRange(s.onsetUtc, s.wakeUtc, zone), style = Panko.type.caption, color = c.textMuted,
-                        modifier = Modifier.padding(bottom = 4.dp), maxLines = 1)
-                }
-                Spacer(Modifier.weight(1f))
-                Hypnogram(s.stages, s.onsetUtc, zone, compact = true)
-            }
-            is SleepCard.None -> {
-                Text(if (live.historyMissing) "Paused" else NO_NIGHT, style = Panko.type.numberSmall, color = c.text)
-                Text(s.reason, style = Panko.type.caption, color = c.textMuted, maxLines = 2)
-                Spacer(Modifier.weight(1f))
-            }
-        }
-        state.bedtime?.let { b ->
-            Text("Tonight: bed ${Format.clock(b.startMin)}–${Format.clock(b.endMin)}", style = Panko.type.caption, color = c.textMuted,
-                modifier = Modifier.padding(top = Space.xs), maxLines = 1)
-        }
-    }
-}
-
-/** Short and to the point: it sits between the greeting and the scores, so it must not push the tiles away. */
+/** Short and to the point: it sits between the greeting and the ring. */
 @Composable
 private fun ProfilePrompt(onSetUp: () -> Unit) {
     val c = Panko.colors
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.surfaceRaised)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.surfaceRaised)
             .clickable(role = Role.Button, onClickLabel = "Set up your profile", onClick = onSetUp).padding(horizontal = Space.l, vertical = Space.m),
         verticalAlignment = Alignment.CenterVertically,
     ) {

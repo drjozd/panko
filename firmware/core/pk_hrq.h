@@ -15,6 +15,10 @@
  *     to equal one of them is lost too. Nothing in this signal can tell the two apart.)
  *   - the hand's movement during the reading grades what is left: still, or moving.
  *
+ * From 1.224 the minute log keeps a walking-rhythm value too (pk_hrq_verdict), marked as read on a moving hand like
+ * any other moving reading: the wearer asked to see them labelled instead of losing them. The log's four flag bits
+ * are all taken, so the mark doesn't say which of the two it was; the phone works that out from the minute's steps.
+ *
  * Measured basis for the grade (tests/data/night_26nov.txt, firmware 1.205): of 293 minutes with a heart rate and a
  * logged movement count of 5 or less, one lay 15 beats or more from its neighbours; of 81 with more movement, 12 did.
  */
@@ -35,7 +39,7 @@
 #define PK_HRQ_NONE 0               /* no value: the seconds didn't agree */
 #define PK_HRQ_STILL 1              /* a value; the hand was still */
 #define PK_HRQ_MOVING 2             /* a value; the hand moved */
-#define PK_HRQ_RHYTHM 3             /* no value: it sat on the walking rhythm */
+#define PK_HRQ_RHYTHM 3             /* it sat on the walking rhythm: no value from pk_hrq_result, one from pk_hrq_verdict */
 
 typedef struct {
     uint8_t votes[PK_HRQ_BINS];
@@ -58,7 +62,11 @@ void pk_hrq_step(pk_hrq_t *q, uint32_t gap);
 uint8_t pk_hrq_cadence(const pk_hrq_t *q);
 /* 1 when the hand moved: more movement than a still minute's share, or a walking rhythm. */
 int pk_hrq_moved(const pk_hrq_t *q);
-/* The reading's heart rate (0 = none) and its grade (PK_HRQ_*). */
+/* The reading's heart rate (0 = none) and its grade (PK_HRQ_*): what the ring trusts. A value on the walking rhythm
+ * gives 0 here. */
 uint8_t pk_hrq_result(const pk_hrq_t *q, uint8_t *grade);
+/* The same, but a value on the walking rhythm is handed over with its grade (PK_HRQ_RHYTHM) instead of dropped: what
+ * the minute log keeps from 1.224, marked as read on a moving hand, for the phone to show as such or leave out. */
+uint8_t pk_hrq_verdict(const pk_hrq_t *q, uint8_t *grade);
 
 #endif

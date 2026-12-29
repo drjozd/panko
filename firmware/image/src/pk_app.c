@@ -11,9 +11,7 @@
  * temperature (V120's a0 11 reply). 1.205: the optical sensor driven as stock drives it. 1.206: the charger's lights
  * and the a0 30/31 flash, stock's battery level on the charger, a consistency gate on the heart rate.
  * 1.207: sleep codes fitted to the first night's log (stock's 40 / 99, deep by the block).
- * 1.214: ring spells (docs/flick-1.214.md): armed by the phone (ba 01), the accelerometer runs at 100 a second and
- * core/pk_flick finds flicks, snaps and shakes (06 03); steps, sleep motion, knocks and the stream still see 50 a
- * second. a0 32 flashes the green light. Dormant unless armed.
+ * 1.214-1.222 carried ring spells (flicks, snaps, shakes at 100 a second); 1.223 took them out for the space.
  * 1.216: a live reading with no finger waits for it (bc 03 / bc 04), cutoffs from the 1.215 tests.
  * 1.217: bright light on the sensor no longer means "no finger" (pk_ppg.h): daylight through the ring's clear band
  * had stopped every reading outdoors.
@@ -56,7 +54,6 @@
 #include "pk_spo2.h"
 #include "pk_hrv.h"
 #include "pk_block.h"
-#include "pk_flick.h"
 #include "pk_steps.h"
 #include "pk_trial.h"
 #if BLE_SUOTA_RECEIVER
@@ -64,8 +61,8 @@
 #include "pk_suota.h"
 #endif
 
-#define FW_VERSION 222             /* reported in 0c (stock reports 114, our patches 116-125) */
-#define FW_BUILD 14                 /* reported in b0 */
+#define FW_VERSION 225             /* reported in 0c (stock reports 114, our patches 116-125) */
+#define FW_BUILD 15                 /* reported in b0 */
 #define PROTO 1
 #define TICK_FAST 10               /* app timer, 10 ms units: 100 ms while streaming, measuring or sending history */
 #define TICK_SLOW 50               /* 500 ms otherwise: the accelerometer FIFO holds 640 ms at 50 a second */
@@ -78,7 +75,6 @@
 #define CAP_HR 0x02
 #define CAP_STEPS 0x04
 #define CAP_PROBE 0x10
-#define CAP_FLICK 0x20             /* 1.214: ba / 06 03 / bb / a0 32 (ring spells) */
 
 #define HR_NONE 0
 #define HR_LIVE 1
@@ -130,21 +126,6 @@
                                       1.206 compared it with raw >> 4 (250 a g): a knock needed 1 g and never fired. */
 #define KNOCK_LOCKOUT 13           /* samples: 260 ms (V122 uses 250 ms) */
 #define MOTION_DEADBAND 2          /* 1/256 g of sample-to-sample change that is sensor noise */
-/*
- * Ring spells (1.214, docs/flick-1.214.md). Nothing here runs until the phone arms it with ba 01 01, and it disarms
- * on disconnect and SPELL_IDLE_MS after the last ba command. On the charger it stays armed (spell_on kept) but pauses
- * at 50 a second, and reads 100 again once lifted. Armed, the accelerometer reads 100 times a second for core/pk_flick;
- * every two readings are averaged into one for what has always seen 50 a second (steps, the minute's movement, the 50
- * stream), so those don't change. The knock detector takes the reading of each two whose magnitude moved further
- * instead (the mean halves a jolt that rings back: tests/test_flick.c, test_knock_rate_armed). A knock while armed is
- * held KNOCK_HOLD_MS: if it turns out to be a flick's jolt it is dropped and the flick (06 03) goes instead; with the
- * tick at up to 200 ms that delays a knock by up to ~320 ms while armed.
- */
-#define SPELL_IDLE_MS (10u * 60000u)
-#define KNOCK_HOLD_MS 120u
-#define KNOCK_CLAIM_BACK_MS 300u    /* a move this long before the knock still claims it (the app's MOVE_KNOCK_MS) */
-#define REC_N 80                   /* recorder: readings kept (0.8 s at 100 a second), int8 at 1/16 g, in `meas` */
-#define REC_REJECT 5               /* a burst's prim for a group the detector turned down; 0 = asked for (ba 03 02) */
 
 static timer_hnd timer __SECTION_ZERO("retention_mem_area0");
 static uint8_t connected __SECTION_ZERO("retention_mem_area0");
@@ -190,6 +171,13 @@ static uint16_t wear_offs __SECTION_ZERO("retention_mem_area0");   /* checks tha
 #define FLAT_OFF_MIN 2
 static uint8_t flat_now __SECTION_ZERO("retention_mem_area0");     /* the latest accelerometer reading lies flat */
 static uint8_t flat_min __SECTION_ZERO("retention_mem_area0");     /* still minutes in a row that ended flat */
+/* No measurement on a ring that lies flat (1.225). The two-minute rule above left a window: a reading could start, and
+ * its light come on, in the first minutes on a table, and a reading the wearer asked for (14) or an oxygen reading was
+ * never refused. Now nothing optical starts, and whatever runs is ended without a value, once the ring has lain flat
+ * and unmoved for FLAT_QUICK_MS; the wearer's own readings included. Lifting it lets readings start again at once. */
+#define FLAT_QUICK_MS 10000u
+#define FLAT_QUICK_MOVE 4u         /* a change in pull, 1/256 g, that counts as the ring being handled (table noise: 0-2) */
+static uint32_t unflat_ms __SECTION_ZERO("retention_mem_area0");   /* when it last moved or did not lie flat */
 static uint16_t light_offs __SECTION_ZERO("retention_mem_area0");  /* 1.215: readings the light check ended, since start-up */
 /* 1.219: the ring's own readings since start-up, by how they ended against what the light check's probes said */
 #define WT_PULSE 0                 /* a pulse; the light check agreed */
@@ -235,10 +223,8 @@ static uint32_t hr_until_ms __SECTION_ZERO("retention_mem_area0");
 static uint32_t hr_report_ms __SECTION_ZERO("retention_mem_area0");
 static uint32_t hr_frames __SECTION_ZERO("retention_mem_area0");    /* frames read in this reading */
 static uint32_t hr_first_ms __SECTION_ZERO("retention_mem_area0");  /* when the first frame came */
-/* a heart-rate reading and a blood-oxygen one never run together: one piece of memory for both. 1.214: the spell
- * recorder's readings use it too, only while neither runs (rec_store, rec_tick), so it costs no retained memory. */
-static union { pk_hr_t hr; pk_spo2_t ox; int8_t rec[REC_N][3]; } meas __SECTION_ZERO("retention_mem_area0");
-typedef char rec_fits_in_meas[sizeof(pk_hr_t) >= REC_N * 3 ? 1 : -1];
+/* a heart-rate reading and a blood-oxygen one never run together: one piece of memory for both */
+static union { pk_hr_t hr; pk_spo2_t ox; } meas __SECTION_ZERO("retention_mem_area0");
 static pk_hrq_t hrq __SECTION_ZERO("retention_mem_area0");          /* the running reading as a whole (core/pk_hrq.h) */
 static uint32_t hrq_ms __SECTION_ZERO("retention_mem_area0");       /* when it last got its vote for a second */
 static uint32_t step_n __SECTION_ZERO("retention_mem_area0");       /* sample_n at the last step */
@@ -280,32 +266,8 @@ static uint32_t docked_ms __SECTION_ZERO("retention_mem_area0");
 static uint32_t lifted_ms __SECTION_ZERO("retention_mem_area0");
 static uint8_t top_pending __SECTION_ZERO("retention_mem_area0");
 static uint8_t chg_seen __SECTION_ZERO("retention_mem_area0");
-static uint8_t flash __SECTION_ZERO("retention_mem_area0");             /* the light to flash (a0 31 / a0 32), 0 none */
+static uint8_t flash __SECTION_ZERO("retention_mem_area0");             /* a0 31: flash the charging light */
 static uint32_t flash_until_ms __SECTION_ZERO("retention_mem_area0");
-/* ring spells (1.214) */
-static pk_flick_t flick __SECTION_ZERO("retention_mem_area0");
-static uint8_t spell_on __SECTION_ZERO("retention_mem_area0");          /* ba 01: armed */
-static uint8_t accel_fast __SECTION_ZERO("retention_mem_area0");        /* the accelerometer reads 100 a second now */
-static uint8_t dec_have __SECTION_ZERO("retention_mem_area0");          /* dec_prev waits for its partner */
-static ring_sample_t dec_prev __SECTION_ZERO("retention_mem_area0");
-static uint32_t spell_cmd_ms __SECTION_ZERO("retention_mem_area0");     /* the last ba command */
-static uint32_t knock_idx __SECTION_ZERO("retention_mem_area0");        /* flick.idx at the knock being held */
-static uint8_t knock_held __SECTION_ZERO("retention_mem_area0");
-static uint8_t knock_out __SECTION_ZERO("retention_mem_area0");         /* a 06 02 the link had no room for */
-static uint8_t prim_out __SECTION_ZERO("retention_mem_area0");          /* a 06 03 the link had no room for */
-static uint8_t prim_seq __SECTION_ZERO("retention_mem_area0");
-static pk_flick_event_t prim_ev __SECTION_ZERO("retention_mem_area0");
-static uint16_t knocks_claimed __SECTION_ZERO("retention_mem_area0");
-static uint16_t spell_overruns __SECTION_ZERO("retention_mem_area0");
-static uint16_t walk_drops __SECTION_ZERO("retention_mem_area0");       /* moves not sent: steps were being counted */
-/* the recorder (ba 03): the last REC_N readings in meas.rec, sent as bb packets after a decided group */
-static uint8_t rec_mode __SECTION_ZERO("retention_mem_area0");
-static uint8_t rec_state __SECTION_ZERO("retention_mem_area0");         /* 1: a burst is being sent */
-static uint8_t rec_pos __SECTION_ZERO("retention_mem_area0");
-static uint8_t rec_fill __SECTION_ZERO("retention_mem_area0");
-static uint8_t rec_sent __SECTION_ZERO("retention_mem_area0");          /* next reading to send; 0xff the header */
-static uint8_t rec_id __SECTION_ZERO("retention_mem_area0");
-static pk_flick_event_t rec_ev __SECTION_ZERO("retention_mem_area0");
 
 static int lf_read(uint32_t a, void *b, uint32_t n) { return pk_flash_read(a, b, n); }
 static int lf_write(uint32_t a, const void *b, uint32_t n) { return pk_flash_write(a, b, n); }
@@ -408,7 +370,7 @@ static void light_tick(void)
     if (chg || (int32_t)(uptime_ms - flash_until_ms) >= 0) flash = 0;
     uint8_t want = 0;
     if (chg) want = full_latched ? PK_LIGHT_FULL : PK_LIGHT_CHARGING;
-    else if (flash) want = flash;                       /* a0 31: the charging light, a0 32 (1.214): the green one */
+    else if (flash) want = PK_LIGHT_CHARGING;
     if (want == light_on) return;
     if (want && hr_mode == HR_REST) rest_window_end(true);      /* cut short: its record says so */
     else if (want && hr_mode != HR_NONE) hr_end();
@@ -483,8 +445,8 @@ static void minute_roll(void)
     if (minute == cur_minute) return;
     if (cur_minute && log_ok) {
         if (hr_mode == HR_LIVE || hr_mode == HR_AUTO) {  /* a reading that runs across the minute: its verdict so far */
-            uint8_t grade, bpm = pk_hrq_result(&hrq, &grade);
-            if (bpm) { minute_hr = bpm; minute_moving = grade == PK_HRQ_MOVING; }
+            uint8_t grade, bpm = pk_hrq_verdict(&hrq, &grade);
+            if (bpm) { minute_hr = bpm; minute_moving = grade != PK_HRQ_STILL; }
         }
         if (off_finger && hr_mode == HR_NONE && !minute_hr) minute_hr_ticks = 255;   /* tried: no pulse, it lies off */
         pk_log_rec_t r = {0};
@@ -553,12 +515,21 @@ static void tick_soon(void)
     timer = app_easy_timer(TICK_FAST, tick);
 }
 
+/* The ring lies flat and has not been touched: off the finger, nothing to measure. */
+static bool lying(void)
+{
+    return flat_now && (flat_min >= FLAT_OFF_MIN || uptime_ms - unflat_ms >= FLAT_QUICK_MS);
+}
+
 static void ox_end(void);
 static void hr_begin(uint8_t mode)
 {
     if (mode == HR_LIVE && rest_ox) ox_end();           /* the wearer's reading comes before a window's oxygen check */
     /* still and cold: off the finger, nothing to measure (1.220: a moving ring is worn, whatever its temperature) */
-    if (hr_mode == HR_NONE && mode != HR_LIVE && flat_min >= FLAT_OFF_MIN) return;      /* flat on a table */
+    if (hr_mode == HR_NONE && lying()) {                /* flat on a table: no reading of any kind (1.225) */
+        if (mode == HR_LIVE) { uint8_t p[PKT] = {0x27}; send(p); }
+        return;
+    }
     if (hr_mode == HR_NONE && mode != HR_LIVE && still_min >= WEAR_GATE_MIN && wear_check()) return;
     if (hr_mode == HR_NONE) {
         /* on the charger, or while a light shows, there is no reading (stock: the light request outranks it); nor
@@ -599,8 +570,8 @@ static void hr_end(void)
         if (bpm) { minute_hr = bpm; minute_moving = 0; }
         if (full && pk_ppg_running()) wear_tally_add(bpm != 0);
     } else {                                            /* a reading: judged as a whole (core/pk_hrq.h) */
-        uint8_t grade, bpm = pk_hrq_result(&hrq, &grade);
-        if (bpm) { minute_hr = bpm; minute_moving = grade == PK_HRQ_MOVING; }
+        uint8_t grade, bpm = pk_hrq_verdict(&hrq, &grade);    /* a walking-rhythm value is kept too, as moving (1.224) */
+        if (bpm) { minute_hr = bpm; minute_moving = grade != PK_HRQ_STILL; }
         else if (pk_hrq_moved(&hrq)) minute_hr_ticks = 0;   /* no pulse found on a moving hand says nothing about wear */
         if (hr_mode == HR_AUTO && full && pk_ppg_running()) wear_tally_add(bpm != 0);
     }
@@ -668,7 +639,7 @@ __attribute__((noinline)) static void rest_window_end(bool moved)
 static bool rest_wanted(void)
 {
     return (rest_cfg & REST_WINDOWS) && blocks_ok && clock_set() && !charging && !light_on && !flash
-           && still_min >= REST_STILL_MIN && !off_finger;
+           && still_min >= REST_STILL_MIN && !off_finger && !lying();
 }
 
 __attribute__((noinline)) static void rest_start(void)
@@ -699,7 +670,7 @@ static void hr_tick(void)
         if (hr_hold && !why) why = hr_hold;             /* a look for the finger that found none */
         /* a reading someone asked for waits, light off, for the finger to come back while it is still wanted (the
          * app re-posts 14): the infrared probe, invisible, once a second */
-        if (why && hr_mode == HR_LIVE && (int32_t)(uptime_ms - hr_until_ms) < 0 && !pk_charging() && !light_on) {
+        if (why && hr_mode == HR_LIVE && (int32_t)(uptime_ms - hr_until_ms) < 0 && !pk_charging() && !light_on && !lying()) {
             if (!hr_hold) { hr_hold_b = (uint8_t)(why << 4); send_hold(3, why); }
             hr_hold_b++;                                /* ticks in the low bits (HOLD_LOOK_TICKS < 16) */
             if ((hr_hold_b & 15u) >= HOLD_LOOK_TICKS) { hr_hold_b &= 0xF0u; if (!pk_ppg_start(PK_WEAR_JUDGE)) hr_end(); }
@@ -749,7 +720,11 @@ static void hr_tick(void)
         send(p);
     }
     uint32_t ran = uptime_ms - hr_start_ms;
-    if (hr_mode != HR_LIVE && pk_charging()) hr_end();
+    if (lying()) {                                      /* laid down mid-reading: stop, and keep no value from it */
+        pk_hr_reset(&meas.hr); pk_hrq_reset(&hrq);
+        if (hr_mode == HR_REST) rest_window_end(true); else hr_end();
+    }
+    else if (pk_charging()) hr_end();                   /* 1.225: the wearer's reading too */
     else if ((int32_t)(uptime_ms - hr_until_ms) >= 0) { if (hr_mode == HR_REST) rest_window_end(false); else hr_end(); }
     else if (hr_mode == HR_AUTO && ran >= HR_AUTO_MIN_MS) {
         /* settled, on a still hand: done. A moving hand gets the full 40 s to gather votes. */
@@ -813,7 +788,7 @@ __attribute__((noinline)) static void ox_end(void)
 /* Starts the red/infrared reading: the wearer's (23 02) or a rest window's check. False if it can't start. */
 static bool ox_start(bool rest)
 {
-    if (!ppg_ok || light_on || pk_charging() || !pk_ppg_start_ox()) return false;
+    if (!ppg_ok || light_on || pk_charging() || lying() || !pk_ppg_start_ox()) return false;
     pk_spo2_reset(&meas.ox);
     ox_held = 1; ox_on = 1; rest_ox = rest; ox_recals = 0; ox_moved = 0;
     hr_frames = 0; pulse_have = 0;
@@ -859,12 +834,13 @@ static void ox_tick(void)
     if (!rest_ox && fresh && meas.ox.nval >= PK_SPO2_MIN_WINDOWS && meas.ox.nval < OX_ENOUGH) ox_send();
     /* done: enough windows, time up, the sensor stopped itself (no finger), or the ring went on its charger */
     if (meas.ox.nval >= OX_ENOUGH || (int32_t)(uptime_ms - ox_until_ms) >= 0 || !pk_ppg_running() || pk_charging()
-        || (rest_ox && still_min == 0)) ox_end();
+        || lying() || (rest_ox && still_min == 0)) ox_end();
 }
 
 static void auto_hr_tick(void)
 {
     if (!auto_hr_on || !auto_hr_every || !clock_set() || hr_mode != HR_NONE || ox_on || charging || off_finger) return;
+    if (flat_now) return;       /* 1.225: a timed reading waits out a flat pose, so its light never shows on a table */
     if ((rest_cfg & REST_INSTEAD) && rest_wanted()) return;     /* the rest windows measure these minutes */
     uint32_t minute = utc_now() / 60u;
     uint32_t local_min = (uint32_t)((int32_t)minute + tz_min);
@@ -902,205 +878,30 @@ static void hist_tick(void)
     }
 }
 
-/* ---- ring spells (1.214, docs/flick-1.214.md) ---- */
-
-static void send_prim(void)
-{
-    uint8_t p[PKT] = {0x06, 0x03, prim_ev.prim, prim_ev.dir, prim_ev.strength, prim_ev.pose, prim_ev.dur_4ms, prim_seq};
-    prim_out = !send(p);
-}
-
-static void send_knock(void)
-{
-    uint8_t k[PKT] = {0x06, 0x02};
-    knock_out = !send(k);
-}
-
-/* A move or a held knock the link had no room for: sent before the stream takes the slots again. */
-static void spell_flush(void)
-{
-    if (!connected || !notify_on) { prim_out = 0; knock_out = 0; return; }
-    if (knock_out) send_knock();
-    if (prim_out) send_prim();
-}
-
-/* A knock with 07 01 on. While the flick detector runs it waits KNOCK_HOLD_MS for a move to claim it. */
-static void knock_report(void)
-{
-    if (accel_fast) {
-        if (!knock_held) { knock_held = 1; knock_idx = flick.idx; }
-        return;
-    }
-    uint8_t k[PKT] = {0x06, 0x02};
-    send(k);
-}
-
-static void knock_release(bool claimed)
-{
-    if (!knock_held) return;
-    knock_held = 0;
-    if (claimed) { if (knocks_claimed < 0xFFFF) knocks_claimed++; }
-    else if (gesture_on) send_knock();
-}
-
-/* The recorder keeps the last REC_N readings in meas.rec, only while no heart-rate or oxygen reading owns meas. */
-static void rec_store(const ring_sample_t *r)
-{
-    if (!rec_mode || rec_state || hr_mode != HR_NONE || ox_on) return;
-    ox_held = 0;                                        /* meas no longer holds the last oxygen reading (b3) */
-    int8_t *d = meas.rec[rec_pos];
-    d[0] = (int8_t)(r->x >> 8); d[1] = (int8_t)(r->y >> 8); d[2] = (int8_t)(r->z >> 8);   /* 1/16 g */
-    rec_pos = (uint8_t)((rec_pos + 1) % REC_N);
-    if (rec_fill < REC_N) rec_fill++;
-}
-
-/* Freezes the readings kept and starts sending them (prim: the event's, REC_REJECT, or 0 when asked for). */
-static void rec_trigger(uint8_t prim, const pk_flick_event_t *ev)
-{
-    if (!rec_mode || rec_state || !rec_fill) return;
-    if (ev) rec_ev = *ev; else memset(&rec_ev, 0, sizeof rec_ev);
-    rec_ev.prim = prim;
-    rec_id++;
-    rec_sent = 0xff;
-    rec_state = 1;
-}
-
-/* bb id ff fs n prim dir strength pose dur lobes 16, then bb id first count x y z (int8, 1/16 g) x up to 5 */
-static void rec_tick(void)
-{
-    if (!rec_state && !rec_fill) return;
-    if (hr_mode != HR_NONE || ox_on || !rec_mode || !accel_fast || !connected || !notify_on) {
-        rec_state = 0; rec_fill = 0;                    /* meas taken by a reading, or nobody to send to */
-        return;
-    }
-    while (rec_state && room()) {
-        uint8_t p[PKT] = {0xbb, rec_id};
-        if (rec_sent == 0xff) {
-            p[2] = 0xff; p[3] = flick.fs; p[4] = rec_fill;
-            p[5] = rec_ev.prim; p[6] = rec_ev.dir; p[7] = rec_ev.strength; p[8] = rec_ev.pose; p[9] = rec_ev.dur_4ms;
-            p[10] = rec_ev.lobes; p[11] = 16;
-            if (send(p)) rec_sent = 0;
-            continue;
-        }
-        if (rec_sent >= rec_fill) { rec_state = 0; rec_fill = 0; break; }
-        uint8_t first = (uint8_t)((rec_pos + REC_N - rec_fill) % REC_N);
-        uint8_t n = (uint8_t)(rec_fill - rec_sent > 5 ? 5 : rec_fill - rec_sent);
-        p[2] = rec_sent; p[3] = n;
-        for (uint8_t k = 0; k < n; k++) {
-            const int8_t *d = meas.rec[(first + rec_sent + k) % REC_N];
-            p[4 + 3 * k] = (uint8_t)d[0]; p[5 + 3 * k] = (uint8_t)d[1]; p[6 + 3 * k] = (uint8_t)d[2];
-        }
-        if (send(p)) rec_sent = (uint8_t)(rec_sent + n);
-    }
-}
-
-/* One reading at 100 a second, while armed. */
-static void spell_sample(const ring_sample_t *r)
-{
-    pk_flick_event_t ev;
-    uint16_t rejects = flick.rejects;
-    int decided = pk_flick_feed(&flick, r->x, r->y, r->z, 4, &ev);
-    rec_store(r);
-    if (decided && ev.prim != PK_FLICK_KNOCK) {
-        knock_release(true);                            /* a knock held now was this move's jolt */
-        if (stepper.counting) { if (walk_drops < 0xFFFF) walk_drops++; }   /* walking: arms swing, no spells */
-        else if (gesture_on) { prim_ev = ev; prim_seq++; send_prim(); }
-    }
-    if (decided) rec_trigger(ev.prim, &ev);
-    else if (flick.rejects != rejects) rec_trigger(REC_REJECT, NULL);
-    if (knock_held && flick.idx - knock_idx >= KNOCK_HOLD_MS * flick.fs / 1000u)
-        knock_release(pk_flick_claims(&flick, knock_idx - KNOCK_CLAIM_BACK_MS * flick.fs / 1000u));
-}
-
-static void reply_spell(void);
-
-/* To 100 readings a second (fast) or back to 50. */
-static void spell_rate(bool fast)
-{
-    bool ok = ring_accel_set_rate(fast);
-    if (!ok && !fast) return;                           /* still fast as far as we know: tried again next tick */
-    if (!ok) { spell_on = 0; rec_mode = 0; fast = true; }   /* rate unknown: the next tick writes 50 again */
-    knock_release(false);
-    accel_fast = fast; dec_have = 0; rec_state = 0; rec_fill = 0;
-    pk_flick_cfg_t c = flick.cfg;
-    pk_flick_reset(&flick, &c, 100);
-    if (!ok) reply_spell();                             /* tell the phone it isn't armed: it arms again later */
-}
-
-static void reply_spell(void)
-{
-    uint8_t p[PKT] = {0xba};
-    p[1] = (uint8_t)(spell_on | (accel_fast << 1) | (rec_mode << 2) | (gesture_on << 3) | (rec_state << 4));
-    p[2] = accel_fast ? 100 : 50;
-    put16(p + 3, flick.cfg.a_min_mg); put16(p + 5, flick.cfg.j_min_mg); p[7] = flick.cfg.dom_x10;
-    put16(p + 8, flick.events); put16(p + 10, flick.rejects); put16(p + 12, knocks_claimed);
-    put16(p + 14, spell_overruns); put16(p + 16, walk_drops); p[18] = prim_seq; p[19] = rec_id;
-    send(p);
-}
-
-__attribute__((noinline)) static void spell_command(const uint8_t *c, uint16_t len)   /* noinline: tests/emu/check_spells.py calls it */
-{
-    spell_cmd_ms = uptime_ms;
-    if (len >= 3 && c[1] == 1) {                        /* ba 01 on: arm / disarm */
-        spell_on = c[2] & 1;
-        if (!spell_on) rec_mode = 0;
-    } else if (len >= 16 && c[1] == 2) {                /* ba 02: thresholds (pk_flick_cfg_t's order), clipped */
-        pk_flick_cfg_t k = flick.cfg;
-        k.a_min_mg = (uint16_t)(c[2] | (c[3] << 8)); k.j_min_mg = (uint16_t)(c[4] | (c[5] << 8));
-        k.snap_mg = (uint16_t)(c[6] | (c[7] << 8));
-        k.min_lobe_ms = c[8]; k.max_lobe_ms = c[9]; k.dom_x10 = c[10]; k.cool_10ms = c[11]; k.quiet_ms = c[12];
-        k.snap_pct = c[13]; k.shake_lobes = c[14]; k.settle_10ms = c[15];
-        if (len >= 17) k.snap_win_10ms = c[16];
-        if (len >= 18) k.shake_win_10ms = c[17];
-        if (len >= 19) k.quiet_10mg = c[18];
-        if (len >= 20) k.freeze_10mg = c[19];
-        knock_release(false);
-        pk_flick_reset(&flick, &k, accel_fast ? 100 : 50);   /* clips */
-    } else if (len >= 3 && c[1] == 3) {                 /* ba 03: recorder off / on / one burst now */
-        if (c[2] == 2) rec_trigger(0, NULL);
-        else { rec_mode = (uint8_t)(spell_on && (c[2] & 1)); if (!rec_mode) { rec_state = 0; rec_fill = 0; } }
-    }
-    reply_spell();
-}
-
 /* ---- the tick ---- */
 
 static void tick(void)
 {
-    bool fast = (stream & 1) || hr_mode != HR_NONE || ox_on || ox_out || hist.kind || hist_pending || reloading || flash
-                || rec_state;
+    bool fast = (stream & 1) || hr_mode != HR_NONE || ox_on || ox_out || hist.kind || hist_pending || reloading || flash;
     uint8_t period = fast ? TICK_FAST : (gesture_on && connected) ? TICK_KNOCK : TICK_SLOW;
-    if (accel_fast && period > TICK_KNOCK) period = TICK_KNOCK;   /* the FIFO holds 320 ms at 100 a second */
     timer = app_easy_timer(period, tick);
     clock_update();
     minute_roll();
     if (ox_out) ox_flush();                             /* before the stream below takes the link's four slots */
-    spell_flush();                                      /* likewise a flick or knock the link had no room for */
-    if (spell_on && uptime_ms - spell_cmd_ms >= SPELL_IDLE_MS) { spell_on = 0; rec_mode = 0; }   /* forgotten: disarm */
     if (accel_ok) {
         ring_sample_t s[32];
         uint8_t n = ring_accel_read_fifo(s, 32);
-        if (accel_fast && ring_accel_overrun() && spell_overruns < 0xFFFF) spell_overruns++;
         for (uint8_t i = 0; i < n; i++) {
-            ring_sample_t m = s[i];
-            int32_t kmag = -1;                          /* armed: the knock detector's reading (below) */
-            if (accel_fast) {                           /* 100 a second: the flick detector sees every reading, */
-                spell_sample(&s[i]);
-                if (!dec_have) { dec_prev = s[i]; dec_have = 1; continue; }
-                dec_have = 0;                           /* the rest the mean of each two (50 a second, as always) */
-                m.x = (int16_t)(((int32_t)dec_prev.x + s[i].x) / 2);
-                m.y = (int16_t)(((int32_t)dec_prev.y + s[i].y) / 2);
-                m.z = (int16_t)(((int32_t)dec_prev.z + s[i].z) / 2);
-                int32_t ka = mag4_of(&dec_prev), kb = mag4_of(&s[i]);   /* knocks: the one of the two that moved further */
-                kmag = (!have_last || iabs(ka - last_mag4) >= iabs(kb - last_mag4)) ? ka : kb;
-            }
+            const ring_sample_t m = s[i];
             int32_t ax = m.x >> 4, ay = m.y >> 4, az = m.z >> 4;
             int32_t mag = (int32_t)pk_isqrt((uint32_t)(ax * ax + ay * ay + az * az));
             flat_now = (ay * ay + az * az) * 22 <= ax * ax && iabs(ax) >= 192;   /* 192 = 3/4 g: not in free fall */
-            int32_t mag4 = kmag >= 0 ? kmag : mag4_of(&m);
+            if (!flat_now) unflat_ms = uptime_ms;
+            int32_t mag4 = mag4_of(&m);
             sample_n++;
             if (have_last) {
                 uint32_t d = iabs(mag - last_mag);
+                if (d > FLAT_QUICK_MOVE) unflat_ms = uptime_ms;
                 if (d > MOTION_DEADBAND) {
                     motion_acc += d - MOTION_DEADBAND;
                     if (hr_mode != HR_NONE) pk_hrq_motion(&hrq, d - MOTION_DEADBAND);
@@ -1108,7 +909,7 @@ static void tick(void)
                 }
                 if (iabs(mag4 - last_mag4) >= KNOCK_JUMP && sample_n - knock_n >= KNOCK_LOCKOUT) {
                     knock_n = sample_n;
-                    if (gesture_on) knock_report();
+                    if (gesture_on) { uint8_t kp[PKT] = {0x06, 0x02}; send(kp); }
                 }
             }
             last_mag = mag; last_mag4 = mag4; have_last = 1;
@@ -1127,16 +928,12 @@ static void tick(void)
                 else if (++send_div >= 50) { send_div = 0; send_frame(&m); }
             }
         }
-        /* armed, connected and off the charger: 100 a second; otherwise 50 (the charger only pauses: spell_on stays) */
-        bool want_fast = spell_on && connected && !charging;
-        if (want_fast != (accel_fast != 0)) spell_rate(want_fast);
     }
     hr_tick();
     ox_tick();
     rest_tick();
     auto_hr_tick();
     hist_tick();
-    rec_tick();
     reload_steps_tick();
     if (steps_today != sent_steps && uptime_ms - sent_steps_ms >= 3000u && !hist.kind && !reloading) send_activity();
     /* trial boot: confirm on the first command from a phone; restart if none came within the window, connected or not */
@@ -1296,11 +1093,6 @@ static void handle(const uint8_t *c, uint16_t len)
             if ((hr_mode == HR_NONE || hr_mode == HR_REST) && (!ox_on || rest_ox)) {
                 flash = 1; flash_until_ms = uptime_ms + 1000u; tick_soon();
             }
-        } else if (len >= 2 && c[1] == 0x32) {  /* 1.214: the green light, short: c[2] x 10 ms (default 150 ms, 1 s at most) */
-            if ((hr_mode == HR_NONE || hr_mode == HR_REST) && (!ox_on || rest_ox)) {   /* as a0 31 */
-                uint32_t d = (len >= 3 && c[2]) ? c[2] * 10u : 150u;
-                flash = PK_LIGHT_FULL; flash_until_ms = uptime_ms + (d > 1000u ? 1000u : d); tick_soon();
-            }
         } else if (len >= 2 && c[1] == 0x30) {
             flash = 0;
         } else {
@@ -1316,7 +1108,7 @@ static void handle(const uint8_t *c, uint16_t len)
     case 0xb0:
         p[1] = 'P'; p[2] = 'K'; p[3] = PROTO;
         put16(p + 4, FW_BUILD);
-        put32(p + 6, CAP_LOG | CAP_PROBE | (ppg_ok ? CAP_HR : 0) | (accel_ok ? CAP_STEPS | CAP_FLICK : 0));
+        put32(p + 6, CAP_LOG | CAP_PROBE | (ppg_ok ? CAP_HR : 0) | (accel_ok ? CAP_STEPS : 0));
         put16(p + 10, battery_mv);
         send(p);
         break;
@@ -1408,9 +1200,6 @@ static void handle(const uint8_t *c, uint16_t len)
         send(p);
         break;
     }
-    case 0xba:                                  /* ring spells (1.214): ba state, 01 arm, 02 thresholds, 03 recorder */
-        spell_command(c, len);
-        break;
     case 0xb9:                                  /* escape hatch: b9 'F' 'A' 'C' = back to the factory firmware */
         if (len >= 4 && c[1] == 'F' && c[2] == 'A' && c[3] == 'C') {
             p[1] = 'F'; p[2] = 'A'; p[3] = 'C';
@@ -1432,7 +1221,6 @@ void pk_app_on_init(void)
     accel_ok = ring_accel_init();
     ppg_ok = pk_ppg_init_off();
     pk_steps_reset(&stepper);
-    { pk_flick_cfg_t fc; pk_flick_defaults(&fc); pk_flick_reset(&flick, &fc, 50); }
     /* the logs sit at 0x51000-0x63FFF: only on a chip that reports at least 512 KB (JEDEC capacity byte >= 0x13) */
     pk_probe_t pr;
     pk_probe(&pr);
@@ -1457,7 +1245,6 @@ void pk_app_on_connect(uint8_t conidx, struct gapc_connection_req_ind const *par
 void pk_app_on_disconnect(struct gapc_disconnect_ind const *param)
 {
     connected = 0; notify_on = 0; in_flight = 0; stream = 0; pulse_have = 0; gesture_on = 0;
-    spell_on = 0; rec_mode = 0; rec_state = 0; rec_fill = 0; knock_held = 0; knock_out = 0; prim_out = 0;   /* the next tick: 50 a second */
     hist.kind = 0; hist_pending = 0;
     if (hr_mode == HR_LIVE) hr_end();
     if (ox_on && !rest_ox) { pk_ppg_stop(); ox_on = 0; }       /* a rest window's check goes on without the phone */

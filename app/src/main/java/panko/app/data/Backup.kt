@@ -34,7 +34,7 @@ object Backup {
                 // made-up data from the simulated ring is marked, so it can never be restored as yours
                 if (db.databaseName == Db.DEMO_NAME) { zip.putNextEntry(ZipEntry(DEMO_MARKER)); zip.write("Simulated ring data".toByteArray()); zip.closeEntry() }
                 fun csv(name: String, header: String, sql: String, row: (android.database.Cursor) -> String) {
-                    if (logsOnly && name != "packets.csv" && name != "log.csv") return
+                    if (logsOnly && name != "packets.csv" && name != "log.csv" && name != "reference-heart.csv" && name != "workouts.csv") return
                     zip.putNextEntry(ZipEntry(name))
                     val w = OutputStreamWriter(zip, Charsets.UTF_8)
                     w.write(header + "\n")
@@ -62,10 +62,11 @@ object Backup {
                 csv("not_worn.csv", "from,to,made", "SELECT a, b, t FROM not_worn ORDER BY a") { c -> "${c.getLong(0)},${c.getLong(1)},${c.getLong(2)}" }
                 csv("night_edit.csv", "night,kind,from,to,made", "SELECT day, kind, a, b, t FROM night_edit ORDER BY id") { c ->
                     "${c.getString(0)},${c.getString(1)},${iso(c.getLong(2), false)},${iso(c.getLong(3), false)},${iso(c.getLong(4), false)}" }
-                // the motion recorder's takes (Gestures › Spells › Record moves): one row per take, readings as "x,y,z;…" in g
-                MotionStore.create(db.writableDatabase)
-                csv("motion-takes.csv", "take,time,label,hz,samples", "SELECT id, t, label, hz, samples FROM ${MotionStore.TABLE} ORDER BY id") { c ->
-                    "${c.getLong(0)},${iso(c.getLong(1), true)},${c.getString(2)},${c.getInt(3)},${quote(c.getString(4))}" }
+                // a watch or strap worn beside the ring (Developer › Reference heart rate), and the workouts, to compare by time
+                csv("reference-heart.csv", "time,bpm,device", "SELECT t, bpm, src FROM ref_hr ORDER BY t") { c ->
+                    "${iso(c.getLong(0), true)},${c.getInt(1)},${quote(c.getString(2) ?: "")}" }
+                csv("workouts.csv", "start,end,kind,steps,points", "SELECT t, t_end, kind, steps, points FROM workout ORDER BY t") { c ->
+                    "${iso(c.getLong(0), false)},${iso(c.getLong(1), false)},${c.getString(2)},${c.getInt(3)},${quote(c.getString(4))}" }
                 csv("log.csv", "time,message", "SELECT t, msg FROM log ORDER BY id") { c ->
                     "${iso(c.getLong(0), true)},${quote(c.getString(1))}" }
                 if (logsOnly) return@use

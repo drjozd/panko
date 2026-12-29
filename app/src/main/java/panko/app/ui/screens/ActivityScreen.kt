@@ -1,17 +1,14 @@
 package panko.app.ui.screens
 
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import panko.app.ui.components.TabHeader
+import panko.app.ui.components.HowWeKnow
+import panko.app.ui.components.Kind
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,9 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,16 +29,13 @@ import panko.app.data.ActivityState
 import panko.app.ui.Format
 import panko.app.ui.components.CardTitle
 import panko.app.ui.components.ContributorRow
-import panko.app.ui.components.DayStepper
 import panko.app.ui.components.Hairline
 import panko.app.ui.components.HourBars
 import panko.app.ui.components.Overline
 import panko.app.ui.components.PankoCard
 import panko.app.ui.components.PankoIcon
-import panko.app.ui.components.ScreenHeader
 import panko.app.ui.components.HeroScore
 import panko.app.ui.components.Space
-import panko.app.ui.components.SwitchRow
 import panko.app.ui.components.TrendBars
 import panko.app.ui.theme.Panko
 import panko.core.ActivityAnalysis
@@ -59,24 +50,24 @@ data class ActivityActions(
     val trends: (() -> Unit)? = null,
 )
 
-/**
- * One day on one screen: steps by hour and the week. The score's parts, the walks, runs and naps and the heart-rate
- * zones are listed under "More about this day", each row opening its own sheet; the score ring opens its parts.
- */
+/** One day: steps by hour, how the score adds up, the walks, runs and naps, heart-rate zones and the week. */
 @Composable
-fun ActivityScreen(state: ActivityState?, today: LocalDate, zone: ZoneId, nudgesOn: Boolean, nudgeWindow: Pair<Int, Int>, actions: ActivityActions) {
-    // the row of "More about this day" whose sheet is open
-    var open by remember { mutableStateOf<String?>(null) }
-    val more = if (state != null) moreAboutDay(state, zone, nudgeWindow, nudgesOn) else emptyList()
+fun ActivityScreen(state: ActivityState?, today: LocalDate, zone: ZoneId, nudgesOn: Boolean, nudgeWindow: Pair<Int, Int>, actions: ActivityActions,
+                   workout: WorkoutUi? = null) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = Space.gutter, end = Space.gutter, top = Space.l, bottom = panko.app.ui.components.floatingNavClearance()),
+            .padding(start = Space.gutter, end = Space.gutter, top = Space.l, bottom = panko.app.ui.components.bottomNavClearance()),
         verticalArrangement = Arrangement.spacedBy(Space.m),
     ) {
         TabHeader("Activity", state?.let { Format.day(it.date, today) }, state?.date?.takeIf { it >= today.minusDays(1) }?.let { Format.shortDate(it) },
             state != null && state.date < today, actions.previous, actions.next)
         if (state == null) return@Column
-        StepsHero(state, today) { open = SHAPED_THE_SCORE }
+        StepsHero(state, today)
+        // a workout belongs to now: the card shows on today only (null in previews)
+        if (workout != null && state.date == today) WorkoutCard(workout, zone)
+        PankoCard { ScoreParts(state) }
+        MovesCard(state, zone, nudgeWindow, nudgesOn)
+        ZonesCard(state.zones)
         PankoCard {
             CardTitle("Last 7 days")
             Spacer(Modifier.height(Space.s))
@@ -87,31 +78,12 @@ fun ActivityScreen(state: ActivityState?, today: LocalDate, zone: ZoneId, nudges
             if (avg != null) Text("Average ${Format.steps(avg)} steps a day", style = Panko.type.label, color = Panko.colors.textMuted,
                 modifier = Modifier.padding(top = Space.s))
         }
-        MoreCard("More about this day", more, actions.trends) { open = it }
+        actions.trends?.let { TrendsRow(it) }
     }
-    MoreSheet(more, open) { open = null }
-}
-
-/** The rows under the week: each with the one line that says whether it's worth opening. */
-internal fun moreAboutDay(s: ActivityState, zone: ZoneId, dayWindow: Pair<Int, Int>, nudgesOn: Boolean): List<MoreItem> {
-    val lowest = listOfNotNull("Step goal" to s.score.goal, s.score.activeMinutes?.let { "Active minutes" to it },
-        s.score.movedEveryHour?.let { "Moved every hour" to it }).minBy { it.second }
-    val bouts = s.day?.bouts.orEmpty()
-    fun count(n: Int, one: String) = if (n == 0) null else if (n == 1) "1 $one" else "$n ${one}s"
-    val moves = listOfNotNull(
-        count(bouts.count { it.kind != ActivityAnalysis.Kind.RUN }, "walk"), count(bouts.count { it.kind == ActivityAnalysis.Kind.RUN }, "run"),
-        count(s.naps.size, "nap"),
-    ).joinToString(" · ").ifEmpty { if (s.day == null) "Needs the ring's step history" else "No walks of 10 minutes or more yet" }
-    return listOf(
-        MoreItem(SHAPED_THE_SCORE, "Lowest part: ${lowest.first}, ${lowest.second} of 100") { PankoCard { ScoreParts(s) } },
-        MoreItem("Walks, runs and rests", moves) { MovesCard(s, zone, dayWindow, nudgesOn) },
-        MoreItem("Heart-rate zones", s.zones?.takeIf { it.total > 0 }?.let { "${Format.duration(it.trainingMin)} steady or harder" }
-            ?: "No time in a zone on this day") { ZonesCard(s.zones) },
-    )
 }
 
 @Composable
-private fun StepsHero(s: ActivityState, today: LocalDate, onScore: () -> Unit) {
+private fun StepsHero(s: ActivityState, today: LocalDate) {
     val c = Panko.colors
     val a = s.card
     PankoCard {
@@ -123,7 +95,7 @@ private fun StepsHero(s: ActivityState, today: LocalDate, onScore: () -> Unit) {
                 Text(listOfNotNull(Format.km(a.km), "${a.kcal} kcal", a.hourly?.let { "${Format.duration(a.activeMin)} active" })
                     .joinToString(" · "), style = Panko.type.label, color = c.textMuted, maxLines = 1)
             }
-            HeroScore(s.score.score, a.score.verdict, c.accent, onClick = onScore)
+            HeroScore(s.score.score, a.score.verdict)
         }
         Spacer(Modifier.height(Space.l))
         if (a.hourly != null) HourBars(a.hourly, c.accent, highlight = if (s.date == today) a.currentHour else -1, height = 120.dp)
@@ -137,7 +109,7 @@ private fun ScoreParts(s: ActivityState) {
     val c = Panko.colors
     val a = s.card
     run {
-        Text("What shaped the score", style = Panko.type.bodyStrong, color = c.text)
+        CardTitle(if (a.resting) "What makes the score" else "What makes the score ${s.score.score}", kind = Kind.OURS)
         Text("Each part is scored out of 100; the score is their weighted average.", style = Panko.type.caption, color = c.textMuted)
         Spacer(Modifier.height(Space.m))
         ContributorRow("Step goal", s.score.goal, "${Format.steps(a.goal)} · ${minOf(100, (a.steps * 100.0 / a.goal.coerceAtLeast(1)).roundToInt())}%", c.accent,
@@ -154,6 +126,12 @@ private fun ScoreParts(s: ActivityState) {
             weightPct = if (s.score.movedEveryHour == null) null else 20)
         if (s.score.activeMinutes == null) Text("Scored on steps alone until the ring sends minute-by-minute history.",
             style = Panko.type.caption, color = c.textMuted, modifier = Modifier.padding(top = Space.m))
+        val active = s.score.activeMinutes; val moved = s.score.movedEveryHour
+        HowWeKnow(if (active != null && moved != null) "0.50 × ${s.score.goal} + 0.30 × $active + 0.20 × $moved = ${s.score.score}" else null,
+            "Steps" to "Counted by the ring's own motion chip, minute by minute.",
+            "Weights" to "Our own judgement, not fitted to a study.",
+            "Estimates" to "Distance and calories come from your steps, height and weight, not from GPS or a breath test.",
+            "Code" to "core/Activity.kt")
     }
 }
 

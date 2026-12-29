@@ -3,7 +3,6 @@ package panko.core
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** The few numbers about one scored night that the longer-term views need. */
@@ -157,7 +156,4 @@ object SleepHabits {
         val t = Instant.ofEpochSecond(utc).atZone(zone).toLocalTime()
         return t.hour * 60 + t.minute
     }
-
-    /** Distance between two clock times in minutes, the short way round (0..720). */
-    fun clockDistance(a: Int, b: Int): Int { val d = abs(a - b) % 1440; return minOf(d, 1440 - d) }
 }

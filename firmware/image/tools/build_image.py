@@ -23,7 +23,9 @@ IMAGE = HERE.parent
 CORE = IMAGE.parent / "core"
 SLOT = 49152            # header + code: the stock install copies exactly 48 x 1 KB
 BLOCK = 240             # stock images end on a 240-byte boundary
-EXCLUDE = ["app_suotar.c", "app_bond_db.c", "user_proxr.c"]
+# uart.c: nothing uses the serial port (no CFG_PRINTF); left in, its interrupt handlers and state are kept by the
+# vector table. Without it the kit's default handlers take those vectors.
+EXCLUDE = ["app_suotar.c", "app_bond_db.c", "user_proxr.c", "uart.c"]
 
 
 def pack(code: bytes, version: str, stamp: int) -> bytes:

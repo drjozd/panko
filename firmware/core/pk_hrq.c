@@ -47,7 +47,7 @@ int pk_hrq_moved(const pk_hrq_t *q)
     return q->motion * 60u > PK_HRQ_STILL_PER_MIN * secs;
 }
 
-uint8_t pk_hrq_result(const pk_hrq_t *q, uint8_t *grade)
+uint8_t pk_hrq_verdict(const pk_hrq_t *q, uint8_t *grade)
 {
     uint16_t win = 0, best = 0;
     uint8_t at = 0;
@@ -68,9 +68,15 @@ uint8_t pk_hrq_result(const pk_hrq_t *q, uint8_t *grade)
         for (uint32_t m = 1; m <= 4; m++) {             /* half the step rate (one arm swing), 1, 1.5 and 2 times */
             uint32_t t2 = cad * m, b2 = bpm * 2u;
             uint32_t d = b2 > t2 ? b2 - t2 : t2 - b2;
-            if (d * 100u <= PK_HRQ_RHYTHM_PCT * t2) { *grade = PK_HRQ_RHYTHM; return 0; }
+            if (d * 100u <= PK_HRQ_RHYTHM_PCT * t2) { *grade = PK_HRQ_RHYTHM; return (uint8_t)bpm; }
         }
     }
     *grade = pk_hrq_moved(q) ? PK_HRQ_MOVING : PK_HRQ_STILL;
     return (uint8_t)bpm;
+}
+
+uint8_t pk_hrq_result(const pk_hrq_t *q, uint8_t *grade)
+{
+    uint8_t bpm = pk_hrq_verdict(q, grade);
+    return *grade == PK_HRQ_RHYTHM ? 0 : bpm;
 }

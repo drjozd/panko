@@ -14,19 +14,29 @@ or a packet can be decoded wrongly, it lives here and has a unit test. Roughly:
 | Firmware files | `Suota` (`FirmwareImage.parse`, the send plan, `RingModel`, `FirmwareOffer`), `AppUpdate` (comparing release versions) |
 | Sleep | `SleepScorer` (which night, when, score), `SleepStager` (light / deep / REM estimate), `SleepHabits`, `SleepTiming`, `SleepBank`, `PaybackPlan`, `LiveSleep`, `NightEdits` (the wearer's corrections), `NightWake`, `NightDip`, `WakeWindow` (smart alarm) |
 | Heart and body | `HeartFilter` (which readings to show), `OffFinger` (worn or not), `Vitals`, `HrvStatus`, `Signals` (strain, calm and tension, zones), `BodyTemperature`, `ManualReading`, `Readiness`, `ReadinessTuning`, `ScoreExplain` |
+| Workouts (experimental) | `Workout` (kinds, zones), `WorkoutHeart` (heart rate from the raw pulse and accelerometer streams, on the phone), `BeliefHeart` (a learned method on trial beside it, model in `core/src/main/resources`), `HeartRateMeasurement` (a watch or chest strap's standard heart-rate packets) |
+| The day's ring | `DayShape` (how sleep, heart and steps shape Today's ring; the rules are written out in the file) |
+| Rings | `RingNames` (the wearer's own name and colour per ring address), `LinkDrops` (a ring that keeps losing its link) |
 | Activity | `Activity` (walks, runs, naps), `Power` (reading profiles, battery model and guard, move reminders), `ChargeTracker`, `EnergyCurve`, `Caffeine`, `ScreenTime`, `WindDown` |
 | Insight text | `DailyAdvice`, `MorningBrief`, `Discoveries` (what tags change, Welch's t-test), `Trends`, `Stats` |
-| Gestures | `PoseEngine` (six calibrated poses), `GestureTuner`, `RollDial`, `FlickDetector` and `FlickTuner` (the phone-side twin of the firmware's `pk_flick`), `SpellEngine`, `PresetRules`, `MotionClip`, `Proximity` |
+| Gestures | `PoseEngine` (six calibrated poses), `GestureTuner`, `RollDial`, `PresetRules`, `Proximity` |
 | Without a ring | `RingSimulator` (answers like the real ring, including its habit of ignoring history requests), `SyntheticLife` (a believable made-up person), `RingCatalog` |
 
 **`app/`** adds what needs Android:
 
 | Package | What |
 |---|---|
-| `ring/` | `RingService` (foreground service, its own thread), `RingSession` (all ring logic, testable without Android), `RingTransport` with `BleTransport` and `SimTransport`, `RingScanner`, `RingFinder`, `SensorController` (accelerometer stream, gestures, overnight motion), `FirmwareUpdater` (its own GATT link for SUOTA), gesture and spell actions (`Actions`, `SpellCaster`, `HidRemote`, …), nudges |
+| `ring/` | `RingService` (foreground service, its own thread), `RingSession` (all ring logic, testable without Android), `RingTransport` with `BleTransport` and `SimTransport`, `RingScanner`, `RingFinder`, `SensorController` (accelerometer stream, gestures, overnight motion), `FirmwareUpdater` (its own GATT link for SUOTA), gesture actions (`Actions`, `HidRemote`, …), nudges. `ReferenceHeart` and `RingPosition` belong to Developer testing tools whose cards are not shown in release builds (see `DeveloperActions` in `PankoRoot`) |
 | `data/` | `Db` (SQLite) and `SyntheticStore`, both `HealthStore`; `WornStore` (the same store with off-finger time left out); `Insights` and `ScreenEngine` (store → screen state); `Prefs`; `Backup` and `HealthExport`; `HealthConnectSync`; `UpdateCheck`; `FirmwareLibrary` |
-| `ui/` | `PankoRoot` (navigation), `screens/`, `components/` (cards, charts, sheets), `theme/`, `FirstRun` and the set-up wizard, `Sfx` (synthesised sounds) |
+| `ui/` | `PankoRoot` (navigation), `screens/`, `components/` (sections, charts, sheets; `DayRing` and `RingWater` draw Today's ring, `DropTabs` moves between tabs, `HowWeKnow` is the always-visible method note), `theme/`, `FirstRun` and the set-up wizard, `Sfx` (synthesised sounds) |
 | `alarm/`, `widget/` | The smart wake alarm; the home-screen widget |
+
+## The look
+
+Pages are sections on the page, parted by a hairline and by distance, not boxes (`PankoCard` draws no card). Sleep is
+indigo, heart pink, steps orange, everything else ink. Every number says how sure it is (`Kind`: measured, estimated,
+our own score) and how it was worked out (`HowWeKnow`, never behind a tap). Nothing a wearer needs is hidden in a
+sheet: a tab shows all of its day. Keep to that when adding a screen.
 
 ## How data moves
 
