@@ -109,11 +109,12 @@ fun HeartScreen(state: HeartState?, live: LiveRing, today: LocalDate, zone: Zone
         TabHeader("Body", state?.let { Format.day(it.date, today) }, state?.date?.takeIf { it >= today.minusDays(1) }?.let { Format.shortDate(it) },
             state != null && state.date < today, actions.previous, actions.next)
         if (state == null) return@Column
+        // what you can start by hand comes first, so it is never buried under the day's figures
+        if (state.date == today) MeasureCard(live, actions)
         DayCard(state, zone)
         NotWornRow(state.notWorn.size) { notWorn = true }
         state.feel?.let { FeelCard(it, actions.setFeel, actions.resetTuning) }
         state.energy?.let { EnergyCard(it, zone, nowUtc) }
-        if (state.date == today) MeasureCard(live, actions)
         TemperatureCard(state.temperature, live, state.yours, state.date == today, actions, nowUtc)
         YourReadingsCard(state.yours, zone, nowUtc, onAdd = { actions.addReading(panko.core.ManualReading.Kind.TEMPERATURE) }, onRemove = actions.removeReading)
         SignalsCard(state.signals)
