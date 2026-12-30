@@ -296,6 +296,7 @@ private fun PankoContent(vm: MainViewModel) {
         setAdaptiveGoal = { v -> vm.changeSetting { adaptiveGoal = v } },
         setRestMode = { v -> vm.changeSetting { restMode = v } },
         setMorningBrief = { v -> vm.changeSetting { morningBrief = v } },
+        setAnimations = { v -> vm.changeSetting { animations = v } },
         setUpdateCheck = { v -> vm.changeSetting { updateCheck = v; if (!v) { updateLatest = null; updateUrl = null } } },
         checkUpdateNow = {
             vm.checkForUpdate(force = true) { r ->
@@ -335,8 +336,10 @@ private fun PankoContent(vm: MainViewModel) {
 
     FestiveOverlay()
     PankoScaffold(tab, showNav = page == null, onTab = { tab = it }) {
+        val moving = panko.app.ui.components.animationsOn()
         AnimatedContent(page, label = "page", transitionSpec = {
-            (slideInHorizontally { it / 6 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 6 } + fadeOut())
+            if (!moving) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+            else (slideInHorizontally { it / 6 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 6 } + fadeOut())
         }) { p ->
             when (p) {
                 Page.RING -> {

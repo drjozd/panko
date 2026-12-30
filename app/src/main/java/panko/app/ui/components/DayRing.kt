@@ -350,9 +350,21 @@ internal fun stageStops(stages: IntArray, c: PankoColors, melt: Int = 6): Array<
     return stops.toTypedArray()
 }
 
-/** False when the phone's animations are off (Developer options or Remove animations). Read once per screen visit. */
+/** Settings › Animations. False stops everything that moves by itself; the phone's own switch does the same. */
+val LocalAnimations = compositionLocalOf { true }
+
+/**
+ * False when animations are off: in Panko's settings ([LocalAnimations]) or on the phone (Developer options or Remove
+ * animations; read once per screen visit). Everything that moves by itself asks here first.
+ */
 @Composable
 fun animationsOn(): Boolean {
     val ctx = LocalContext.current
-    return remember { runCatching { android.provider.Settings.Global.getFloat(ctx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }.getOrDefault(1f) > 0f }
+    val wanted = LocalAnimations.current
+    return wanted && remember { runCatching { android.provider.Settings.Global.getFloat(ctx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }.getOrDefault(1f) > 0f }
 }
+
+/** [spec] while animations are on, otherwise a jump straight to the end. */
+@Composable
+fun <T> motion(spec: androidx.compose.animation.core.FiniteAnimationSpec<T>): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+    if (animationsOn()) spec else androidx.compose.animation.core.snap()

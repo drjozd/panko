@@ -93,6 +93,7 @@ data class RingActions(
     val setMorningBrief: (Boolean) -> Unit = {},
     /** The automatic update check: on/off, "Check now", and the release page of a newer version. */
     val setUpdateCheck: (Boolean) -> Unit = {},
+    val setAnimations: (Boolean) -> Unit = {},
     val checkUpdateNow: () -> Unit = {},
     val openUpdate: () -> Unit = {},
     /** Opens the smart alarm sheet. */
@@ -253,6 +254,9 @@ fun SettingsScreen(s: AppSettings, stored: String, actions: RingActions, listSta
             PankoCard(padding = PaddingValues(horizontal = Space.xl, vertical = Space.m)) {
                 CardTitle("Appearance", Modifier.padding(top = Space.s, bottom = Space.xs))
                 SettingRow("Theme", when (s.theme) { "LIGHT" -> "Light"; "DARK" -> "Dark"; else -> "Same as phone" }) { actions.edit(Field.THEME) }
+                Hairline()
+                SwitchRow("Animations", s.animations,
+                    "The water in the ring, pages sliding in and the rest. Off shows everything at once, without movement.", onChange = actions.setAnimations)
             }
         }
         item {

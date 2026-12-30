@@ -91,7 +91,7 @@ private fun Path.blob(o: Offset, r: Float, wobble: Float, time: Float, seed: Flo
 fun <T : Any> DropTabs(tab: T, all: List<T>, stage: RingStage, isRing: (T) -> Boolean, partOf: (T) -> LoopPart?, dock: (T) -> Float,
                        content: @Composable (tab: T, shown: Boolean) -> Unit) {
     val c = Panko.colors
-    val moving = animationsOn()
+    val moving by rememberUpdatedState(animationsOn())
     val ring = remember { all.first(isRing) }
     val kept = remember { mutableStateListOf(tab) }
     var at by remember { mutableStateOf(tab) }

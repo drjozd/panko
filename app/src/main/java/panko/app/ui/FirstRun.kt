@@ -47,8 +47,10 @@ import panko.app.ui.screens.SetupWizard
 fun FirstRun(vm: MainViewModel, onFinished: () -> Unit) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val sfx = rememberSfx()
-    var showIntro by rememberSaveable { mutableStateOf(!settings.introSeen) }
-    Crossfade(showIntro, animationSpec = tween(600), label = "first-run") { intro ->
+    // the intro is nothing but an animation: with animations off, setup starts straight away
+    val moving = panko.app.ui.components.animationsOn()
+    var showIntro by rememberSaveable { mutableStateOf(!settings.introSeen && moving) }
+    Crossfade(showIntro, animationSpec = panko.app.ui.components.motion(tween(600)), label = "first-run") { intro ->
         if (intro) IntroAnimation(sfx, onDone = { vm.prefs.introSeen = true; showIntro = false })
         else Setup(vm, sfx, onFinished)
     }

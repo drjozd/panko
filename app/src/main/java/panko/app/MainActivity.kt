@@ -31,10 +31,13 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             val setupDone = vm.settings.collectAsStateWithLifecycle().value.setupDone
+            val animations = vm.settings.collectAsStateWithLifecycle().value.animations
             PankoTheme(dark) {
-                // a new install gets the intro and the setup wizard first; they ask for permissions as they go
-                androidx.compose.animation.Crossfade(setupDone, label = "setup") { done ->
-                    if (done) PankoRoot(vm) else panko.app.ui.FirstRun(vm, onFinished = ::startService)
+                androidx.compose.runtime.CompositionLocalProvider(panko.app.ui.components.LocalAnimations provides animations) {
+                    // a new install gets the intro and the setup wizard first; they ask for permissions as they go
+                    androidx.compose.animation.Crossfade(setupDone, animationSpec = panko.app.ui.components.motion(androidx.compose.animation.core.tween()), label = "setup") { done ->
+                        if (done) PankoRoot(vm) else panko.app.ui.FirstRun(vm, onFinished = ::startService)
+                    }
                 }
             }
         }

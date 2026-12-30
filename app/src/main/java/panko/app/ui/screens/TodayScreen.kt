@@ -275,7 +275,7 @@ fun Logo(modifier: Modifier = Modifier, easterEgg: Boolean = false) {
     var taps by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var washed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val wash by androidx.compose.animation.core.animateFloatAsState(if (washed) 1f else 0f,
-        androidx.compose.animation.core.tween(if (washed) 900 else 500), label = "wash")
+        panko.app.ui.components.motion(androidx.compose.animation.core.tween(if (washed) 900 else 500)), label = "wash")
     androidx.compose.runtime.LaunchedEffect(washed) { if (washed) { kotlinx.coroutines.delay(2600); washed = false; taps = 0 } }
     val tap = if (easterEgg) Modifier.clickable(interactionSource = null, indication = null) { if (++taps >= 5) washed = true } else Modifier
     Column(horizontalAlignment = Alignment.CenterHorizontally) {

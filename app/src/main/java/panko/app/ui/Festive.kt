@@ -134,6 +134,9 @@ fun FireworksScene(run: Int, t: Float, year: Int) {
     }
 }
 
+/** The moment shown when animations are off: snow well down the screen, the first shells open. */
+private const val STILL_S = 3.6f
+
 /** Drawn over everything while [Festive] runs; a tap ends it. Nothing is composed otherwise. */
 @Composable
 fun FestiveOverlay() {
@@ -143,7 +146,9 @@ fun FestiveOverlay() {
     val lasts = if (fireworks) Festive.FIREWORKS_MS else Festive.SNOW_MS
     val year = remember(run) { Festive.newYear(LocalDate.now()) }
     val sfx = rememberSfx()
-    var t by remember(run) { mutableFloatStateOf(0f) }
+    val moving = panko.app.ui.components.animationsOn()
+    // with animations off it is one still picture, until a tap or the usual time
+    var t by remember(run) { mutableFloatStateOf(if (moving) 0f else STILL_S) }
     val flakes = remember(run) {
         val r = Random(run)
         List(110) { Flake(r.nextFloat(), 2f + r.nextFloat() * 5f, 0.07f + r.nextFloat() * 0.12f, 6f + r.nextFloat() * 18f, r.nextFloat() * 6.28f, -r.nextFloat() * 1.2f) }
@@ -154,6 +159,7 @@ fun FestiveOverlay() {
         else for ((rate, beats) in Festive.TUNE) { sfx.play(Sfx.Sound.CHIME, rate); delay(Festive.BEAT_MS * beats) }
     }
     LaunchedEffect(run) {
+        if (!moving) { delay(lasts.toLong()); Festive.stop(); return@LaunchedEffect }
         val began = withFrameNanos { it }
         while (true) {
             val now = withFrameNanos { it }
