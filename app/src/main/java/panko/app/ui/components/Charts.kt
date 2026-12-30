@@ -58,7 +58,7 @@ import kotlin.math.min
 @Composable
 fun ProgressRing(value: Int?, color: Color, size: Dp, stroke: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit = {}) {
     val track = Panko.colors.surfaceRaised
-    val frac by animateFloatAsState((value ?: 0).coerceIn(0, 100) / 100f, tween(700), label = "progress")
+    val frac by animateFloatAsState((value ?: 0).coerceIn(0, 100) / 100f, motion(tween(700)), label = "progress")
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(size)) {
             val s = stroke.toPx()
@@ -83,7 +83,7 @@ fun HeroScore(value: Int?, verdict: String) {
 /** Rounded horizontal progress bar. */
 @Composable
 fun ProgressBar(fraction: Float, color: Color, modifier: Modifier = Modifier, height: Dp = 8.dp, track: Color = Panko.colors.surfaceRaised) {
-    val f by animateFloatAsState(fraction.coerceIn(0f, 1f), tween(600), label = "progress")
+    val f by animateFloatAsState(fraction.coerceIn(0f, 1f), motion(tween(600)), label = "progress")
     Canvas(modifier.fillMaxWidth().height(height)) {
         val r = CornerRadius(size.height / 2)
         drawRoundRect(track, cornerRadius = r)

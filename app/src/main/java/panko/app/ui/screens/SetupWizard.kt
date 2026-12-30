@@ -136,9 +136,11 @@ fun SetupWizard(s: SetupState, a: SetupActions, confettiAt: Float? = null) {
     BackHandler(enabled = s.step != SetupStep.WELCOME && s.step != SetupStep.DONE, onBack = a.back)
     Column(Modifier.fillMaxSize().background(c.background).statusBarsPadding().navigationBarsPadding().imePadding()) {
         TopBar(s.step, a)
+        val moving = panko.app.ui.components.animationsOn()
         AnimatedContent(s.step, Modifier.weight(1f), label = "setup", transitionSpec = {
             val forward = targetState.ordinal > initialState.ordinal
-            (slideInHorizontally { if (forward) it / 4 else -it / 4 } + fadeIn()) togetherWith
+            if (!moving) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+            else (slideInHorizontally { if (forward) it / 4 else -it / 4 } + fadeIn()) togetherWith
                 (slideOutHorizontally { if (forward) -it / 4 else it / 4 } + fadeOut())
         }) { step ->
             when (step) {
@@ -147,7 +149,7 @@ fun SetupWizard(s: SetupState, a: SetupActions, confettiAt: Float? = null) {
                 SetupStep.RING -> FindRing(s, a)
                 SetupStep.PROFILE -> AboutYou(s.user, a)
                 SetupStep.EXTRAS -> Extras(s, a)
-                SetupStep.DONE -> AllSet(s, a, confettiAt)
+                SetupStep.DONE -> AllSet(s, a, confettiAt, moving)
             }
         }
     }
@@ -164,7 +166,7 @@ private fun TopBar(step: SetupStep, a: SetupActions) {
         // progress: one segment per page between welcome and done
         Row(Modifier.weight(1f).padding(horizontal = Space.s), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (step != SetupStep.WELCOME && step != SetupStep.DONE) for (i in 1..4) {
-                val on by animateFloatAsState(if (step.ordinal >= i) 1f else 0f, tween(350), label = "seg")
+                val on by animateFloatAsState(if (step.ordinal >= i) 1f else 0f, panko.app.ui.components.motion(tween(350)), label = "seg")
                 Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(3.dp)).background(c.surfaceRaised)) {
                     Box(Modifier.fillMaxWidth(on).height(5.dp).clip(RoundedCornerShape(3.dp)).background(c.primary))
                 }
@@ -217,8 +219,10 @@ private fun Welcome(a: SetupActions) {
         PrimaryButton("Let's go", Modifier.fillMaxWidth(), onClick = a.next)
     }) {
         // the ring floats gently over a pink halo
-        val float = rememberInfiniteTransition(label = "float")
-        val y by float.animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart), label = "y")
+        val y = if (panko.app.ui.components.animationsOn()) {
+            val float = rememberInfiniteTransition(label = "float")
+            float.animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart), label = "y").value
+        } else 0f
         Box(Modifier.fillMaxWidth().height(230.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(190.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Brush.radialGradient(
                 listOf(c.primary.copy(alpha = 0.22f), Color.Transparent))))
@@ -504,13 +508,13 @@ private fun Extras(s: SetupState, a: SetupActions) {
 }
 
 @Composable
-private fun AllSet(s: SetupState, a: SetupActions, frozenAt: Float?) {
+private fun AllSet(s: SetupState, a: SetupActions, frozenAt: Float?, moving: Boolean) {
     val c = Panko.colors
     val name = s.user.name
     Box(Modifier.fillMaxSize()) {
         Page(buttons = { PrimaryButton("Start using Panko", Modifier.fillMaxWidth(), onClick = a.finish) }) {
             Spacer(Modifier.height(Space.xxl))
-            val pop = remember { Animatable(if (frozenAt != null) 1f else 0f) }
+            val pop = remember { Animatable(if (frozenAt != null || !moving) 1f else 0f) }
             LaunchedEffect(Unit) { pop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.45f, stiffness = 300f)) }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(96.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value }.clip(CircleShape).background(c.primary),
@@ -541,7 +545,7 @@ private fun AllSet(s: SetupState, a: SetupActions, frozenAt: Float?) {
                 }
             }
         }
-        Confetti(frozenAt, Modifier.fillMaxSize())
+        if (moving || frozenAt != null) Confetti(frozenAt, Modifier.fillMaxSize())
     }
 }
 

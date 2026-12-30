@@ -84,7 +84,7 @@ fun FeelCard(state: FeelState, onFeel: (Int) -> Unit, onReset: () -> Unit) {
 @Composable
 private fun Tyre(level: Int?, modifier: Modifier) {
     val c = Panko.colors
-    val air by animateFloatAsState((level ?: 3) - 1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessLow), label = "air")
+    val air by animateFloatAsState((level ?: 3) - 1f, panko.app.ui.components.motion(spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessLow)), label = "air")
     Canvas(modifier.aspectRatio(236f / 201f).alpha(if (level == null) 0.35f else 1f).semantics { contentDescription = level?.let { "A tyre: ${FEELS[it - 1]}" } ?: "A tyre, waiting for your answer" }) {
         val u = size.width / 236f
         val shape = TyreShape.at(air)

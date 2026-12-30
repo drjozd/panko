@@ -52,8 +52,11 @@ class AlarmActivity : ComponentActivity() {
             val ringing by WakeAlarm.ringing.collectAsStateWithLifecycle()
             // nothing ringing (dismissed elsewhere, or opened late): nothing to show
             LaunchedEffect(ringing) { if (ringing == null) finish() }
+            val animations = remember { panko.app.data.Prefs(this).animations }
             PankoTheme(dark = true) {
-                ringing?.let { r -> AlarmScreen(r, onSnooze = { WakeAlarm.snooze(this) }, onDismiss = { WakeAlarm.dismiss(this) }) }
+                androidx.compose.runtime.CompositionLocalProvider(panko.app.ui.components.LocalAnimations provides animations) {
+                    ringing?.let { r -> AlarmScreen(r, onSnooze = { WakeAlarm.snooze(this) }, onDismiss = { WakeAlarm.dismiss(this) }) }
+                }
             }
         }
     }
@@ -62,8 +65,10 @@ class AlarmActivity : ComponentActivity() {
 @Composable
 private fun AlarmScreen(r: WakeAlarm.Ringing, onSnooze: () -> Unit, onDismiss: () -> Unit) {
     // night blue to dawn over the minute the sound takes to rise
-    val dawn = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { dawn.animateTo(1f, tween(60_000, easing = LinearEasing)) }
+    // with animations off (Settings, or the phone's own switch) it is dawn from the start
+    val moving = panko.app.ui.components.animationsOn()
+    val dawn = remember { Animatable(if (moving) 0f else 1f) }
+    LaunchedEffect(Unit) { if (moving) dawn.animateTo(1f, tween(60_000, easing = LinearEasing)) }
     var now by remember { mutableStateOf(LocalTime.now()) }
     LaunchedEffect(Unit) { while (true) { now = LocalTime.now(); delay(1_000) } }
     val f = dawn.value

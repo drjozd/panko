@@ -74,6 +74,11 @@ private enum class Side { LEFT, RIGHT }
 /** A wheel's position in items (fractional while spinning), and how it behaves at its ends. */
 private class Wheel(val labels: List<String>, initial: Int, val wrap: Boolean) {
     val pos = Animatable(initial.toFloat())
+    /** False with animations off: the wheel jumps to where it was sent instead of spinning there. */
+    var moving = true
+    suspend fun go(target: Float, spec: androidx.compose.animation.core.AnimationSpec<Float> = spring(), velocity: Float = 0f) {
+        if (moving) pos.animateTo(target, spec, initialVelocity = velocity) else pos.snapTo(target)
+    }
     val count get() = labels.size
     fun bound(p: Float) = if (wrap) p else p.coerceIn(0f, (count - 1).toFloat())
     /** The value it's on now (or settling towards). */
@@ -99,6 +104,7 @@ private fun DialWindow(onDismiss: () -> Unit, content: @Composable () -> Unit) =
 @Composable
 fun DialPage(title: String, note: String?, labels: List<String>, initial: Int, unit: String, onSave: (Int) -> Unit, onDismiss: () -> Unit) {
     val wheel = remember { Wheel(labels, initial.coerceIn(0, labels.lastIndex), wrap = false) }
+    wheel.moving = animationsOn()
     DialFrame(title, note, "Spin to choose", onDismiss, { onSave(wheel.index()) }) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val w = constraints.maxWidth.toFloat()
@@ -111,6 +117,7 @@ fun DialPage(title: String, note: String?, labels: List<String>, initial: Int, u
 fun TimeDialPage(title: String, note: String?, minuteOfDay: Int, onSave: (Int) -> Unit, onDismiss: () -> Unit, stepMin: Int = 5) {
     val hours = remember { Wheel((0..23).map { "%02d".format(it) }, minuteOfDay / 60, wrap = true) }
     val mins = remember { Wheel((0 until 60 step stepMin).map { "%02d".format(it) }, ((minuteOfDay % 60) / stepMin.toFloat()).roundToInt() % (60 / stepMin), wrap = true) }
+    animationsOn().let { hours.moving = it; mins.moving = it }
     DialFrame(title, note, "Spin to choose", onDismiss, { onSave(hours.index() * 60 + mins.index() * stepMin) }) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val w = constraints.maxWidth.toFloat()
@@ -218,15 +225,15 @@ private fun Disc(wheel: Wheel, side: Side, rimX: Float, modifier: Modifier, touc
                         val dist = (at(j - p) - tap).getDistance()
                         if (dist < best) { best = dist; target = j.toFloat() }
                     }
-                    if (best < spacing * 0.8f) scope.launch { wheel.pos.animateTo(target, spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)) }
+                    if (best < spacing * 0.8f) scope.launch { wheel.go(target, spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)) }
                 }
             }
             .semantics {
                 contentDescription = name
                 stateDescription = listOf(value, unit).filter { it.isNotEmpty() }.joinToString(" ")
                 customActions = listOf(
-                    CustomAccessibilityAction("Next") { scope.launch { wheel.pos.animateTo(wheel.bound(wheel.pos.targetValue.roundToInt() + 1f)) }; true },
-                    CustomAccessibilityAction("Previous") { scope.launch { wheel.pos.animateTo(wheel.bound(wheel.pos.targetValue.roundToInt() - 1f)) }; true },
+                    CustomAccessibilityAction("Next") { scope.launch { wheel.go(wheel.bound(wheel.pos.targetValue.roundToInt() + 1f)) }; true },
+                    CustomAccessibilityAction("Previous") { scope.launch { wheel.go(wheel.bound(wheel.pos.targetValue.roundToInt() - 1f)) }; true },
                 )
             })
     }
@@ -240,7 +247,7 @@ private fun Modifier.dialDrag(wheel: Wheel, pxPerItem: Float, scope: CoroutineSc
             // a hard fling carries far (ranges run to 221 values); a gentle release just settles on the nearest
             val carry = velocity * (0.3f + min(abs(velocity) / 40f, 1.2f))
             val target = wheel.bound((wheel.pos.value + carry).roundToInt().toFloat())
-            scope.launch { wheel.pos.animateTo(target, spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessLow), initialVelocity = velocity) }
+            scope.launch { wheel.go(target, spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessLow), velocity) }
         }
         detectVerticalDragGestures(
             onDragStart = { o ->

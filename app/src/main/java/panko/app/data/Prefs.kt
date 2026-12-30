@@ -85,6 +85,8 @@ data class AppSettings(
     val doubleKnockOn: Boolean = false,
     /** "SYSTEM", "LIGHT" or "DARK". */
     val theme: String = "SYSTEM",
+    /** Things move on screen (the water in the ring, pages sliding, the intro); off shows every change at once. */
+    val animations: Boolean = true,
     /** Write heart rate, sleep and the rest to Android Health Connect after each sync ([HealthConnectSync]). */
     val healthConnect: Boolean = false,
     /** The last Health Connect write, for the settings line. */
@@ -262,6 +264,7 @@ class Prefs(ctx: Context) : panko.app.ring.SessionPrefs, panko.app.ring.SensorPr
         get() = TempCalibration.decode(p.getString("tempCalibration", null))
         set(v) = p.edit().putString("tempCalibration", v.encode()).apply()
     var theme: String get() = p.getString("theme", "SYSTEM") ?: "SYSTEM"; set(v) = p.edit().putString("theme", v).apply()
+    var animations: Boolean get() = bool("animations", true); set(v) = p.edit().putBoolean("animations", v).apply()
     var broadcastGestures: Boolean get() = bool("broadcastGestures", false); set(v) = p.edit().putBoolean("broadcastGestures", v).apply()
     // context-aware gestures (calls, camera, automatic presets)
     var contextKnocks: Boolean get() = bool("contextKnocks", false); set(v) = p.edit().putBoolean("contextKnocks", v).apply()
@@ -391,7 +394,7 @@ class Prefs(ctx: Context) : panko.app.ring.SessionPrefs, panko.app.ring.SensorPr
         overnightMotion = overnightMotion, gesturesOn = gesturesOn, calibrated = isCalibrated,
         gestureActions = PoseEngine.Command.values().associateWith { action(it) }, streamRate = streamRate, enterPct = enterPct,
         settleMs = settleMs, gestureIdleOffMin = gestureIdleOffMin, vibrateOnWake = vibrateOnWake, broadcastGestures = broadcastGestures,
-        theme = theme, knockOn = knockOn, doubleKnockOn = doubleKnockOn, palmKnockToggle = palmKnockToggle, knockToConfirm = knockToConfirm, remoteOn = remoteOn, autoTvPreset = autoTvPreset,
+        theme = theme, animations = animations, knockOn = knockOn, doubleKnockOn = doubleKnockOn, palmKnockToggle = palmKnockToggle, knockToConfirm = knockToConfirm, remoteOn = remoteOn, autoTvPreset = autoTvPreset,
         preset = panko.app.ring.GesturePresets.current(this), hasSavedActions = savedActions != null,
         healthConnect = healthConnect, healthConnectStatus = healthConnectStatus,
         contextKnocks = contextKnocks, declineCalls = declineCalls, presetRulesOn = presetRulesOn, presetRules = presetRules,
