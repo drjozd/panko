@@ -62,9 +62,9 @@ fun ActivityScreen(state: ActivityState?, today: LocalDate, zone: ZoneId, nudges
         TabHeader("Activity", state?.let { Format.day(it.date, today) }, state?.date?.takeIf { it >= today.minusDays(1) }?.let { Format.shortDate(it) },
             state != null && state.date < today, actions.previous, actions.next)
         if (state == null) return@Column
-        StepsHero(state, today)
-        // a workout belongs to now: the card shows on today only (null in previews)
+        // a workout belongs to now: the card shows on today only (null in previews), first, where its Start is in reach
         if (workout != null && state.date == today) WorkoutCard(workout, zone)
+        StepsHero(state, today)
         PankoCard { ScoreParts(state) }
         MovesCard(state, zone, nudgeWindow, nudgesOn)
         ZonesCard(state.zones)
