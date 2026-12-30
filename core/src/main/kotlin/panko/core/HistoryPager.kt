@@ -14,6 +14,12 @@ package panko.core
  * silent step leg is asked again after [stepStallMs], up to the day's [DayPlan.stepTries], before
  * the pager moves on. `16 d` is answered every time but streams slowly, with pauses.
  *
+ * Panko's own firmware closes every step and sleep stream with an all-zero step block dated 23:45 of the day asked
+ * for, after the last sleep block (pk_hist.c; all 53 streams in a 25 Dec 2026 log ended that way, and a real block
+ * with no steps is never sent). With [endBlock] on, that block ends the leg at once instead of after [settleMs] of
+ * silence: about 2 s saved per day asked for. Stock firmware sends the same block, but whether always last isn't
+ * known, so there the silence still decides.
+ *
  * Pure state machine: the caller feeds frames and clock ticks and writes whatever comes back.
  */
 class HistoryPager(
@@ -44,7 +50,6 @@ class HistoryPager(
 
     private val queue = ArrayDeque<DayPlan>()
     private var plan: DayPlan? = null
-    val currentDay: Int? get() = plan?.dayOffset
     var leg: Leg = Leg.STEPS_SLEEP; private set
     private var deadline = 0L
     private var gotData = false
@@ -52,6 +57,13 @@ class HistoryPager(
     private var report: DayReport? = null
 
     val running: Boolean get() = plan != null
+
+    /** The ring runs Panko firmware: its closing step block ends the step and sleep leg straight away. */
+    var endBlock = false
+
+    /** An all-zero step block dated 23:45 (ring time) of some day: how Panko firmware says "that was the day". */
+    private fun isEndBlock(p: ByteArray): Boolean =
+        p.size >= 20 && (Bytes.u32(p, 1) + 900) % 86_400 == 0L && (5 until 20).all { p[it].toInt() == 0 }
 
     /** Starts a pass over whole days (both legs, one try each). */
     fun start(dayOffsets: List<Int>, now: Long): ByteArray? = startPlan(dayOffsets.map { DayPlan(it) }, now)
@@ -78,6 +90,7 @@ class HistoryPager(
                     if ((5 until minOf(packet.size, 20)).any { packet[it].toInt() != 0 }) r.stepBlocksWithSteps++
                 } else r.sleepBlocks++
                 gotData = true; deadline = now + settleMs
+                if (endBlock && cmd == 0x10 && isEndBlock(packet)) return legDone(now)
             }
             Leg.HEART_RATE -> if (cmd == 0x16) {
                 r.hrPackets++

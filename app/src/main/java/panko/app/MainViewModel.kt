@@ -1,21 +1,13 @@
 package panko.app
 
-import panko.app.alarm.WakeAlarm
 import panko.app.data.NotWorn
-import panko.app.data.FeelCheckIn
-import panko.app.data.ReadingKind
-import panko.app.data.ScreenTimeRecorder
-import panko.core.Caffeine
-import panko.app.ring.GesturePresets
-import panko.app.ring.RemoteStatus
-import panko.app.data.StorageUse
-import panko.app.ring.Actions
-import panko.app.ui.Format
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -25,33 +17,41 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import panko.app.data.UpdateCheck
-import kotlinx.coroutines.flow.first
-import panko.core.ManualReading
-import panko.core.BodyTemperature
 import kotlinx.coroutines.withContext
+import panko.app.alarm.WakeAlarm
 import panko.app.data.AppSettings
-import panko.app.data.HealthConnectSync
 import panko.app.data.Backup
-import panko.app.data.ScreenEngine
+import panko.app.data.FeelCheckIn
+import panko.app.data.FirmwareLibrary
+import panko.app.data.HealthConnectSync
+import panko.app.data.ReadingKind
 import panko.app.data.ScreenInputs
+import panko.app.data.ScreenTimeRecorder
 import panko.app.data.Screens
+import panko.app.data.StorageUse
+import panko.app.ring.GesturePresets
 import panko.app.ring.LiveRing
+import panko.app.ring.ReferenceHeart
 import panko.app.ring.PankoAccessibility
 import panko.app.ring.RingService
+import panko.app.ui.Format
+import panko.core.BodyTemperature
 import panko.core.Bytes
+import panko.core.Caffeine
+import panko.core.Commands
 import panko.core.FirmwareImage
 import panko.core.FirmwareOffer
-import panko.app.data.FirmwareLibrary
-import panko.core.Commands
 import panko.core.HeartRateProfile
+import panko.core.ManualReading
 import panko.core.PoseEngine
+import panko.core.RingCatalog
+import panko.core.RingNames
 import panko.core.Vec3
-import java.time.LocalDate
-import java.time.ZoneId
 
 /** Which day-by-day screen a date belongs to. */
 enum class DayScreen { SLEEP, HEART, ACTIVITY }
@@ -95,25 +95,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** True while a screen is collecting [screens] (the app is visible): no recomputing for nobody. */
     private val watching = MutableStateFlow(false)
 
-    init {
-        viewModelScope.launch {
-            _screens.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { watching.value = it; if (it) refresh() }
-        }
-        viewModelScope.launch { live.map { it.dataVersion }.distinctUntilChanged().collect { refresh() } }
-        // live step pushes arrive with every step; a screen refresh every few seconds is plenty
-        viewModelScope.launch { live.map { Triple(it.todaySteps, it.battery, it.onCharger) }.distinctUntilChanged().sample(4_000).collect { refresh() } }
-        // a finished spot check adds a reading worth showing straight away
-        viewModelScope.launch { live.map { it.spot?.running }.distinctUntilChanged().collect { if (it == false) refresh() } }
-        // the clock moves even when nothing else does ("5 min ago", a new day at midnight)
-        viewModelScope.launch { while (true) { delay(60_000); refresh() } }
-        viewModelScope.launch {
-            combine(poke, settings, dates.getValue(DayScreen.SLEEP), dates.getValue(DayScreen.HEART), dates.getValue(DayScreen.ACTIVITY)) { _, s, sd, hd, ad ->
-                ScreenInputs(s.user, sd, hd, ad)
-            }.conflate().collect { compute(it) }
-        }
-    }
+    private val _workouts = MutableStateFlow<List<panko.core.Workout.Record>>(emptyList())
+    /** Saved workouts, newest first. */
+    val workouts: StateFlow<List<panko.core.Workout.Record>> = _workouts.asStateFlow()
 
     @Volatile private var countedVersion = -1L
+
+    /**
+     * Work off the main thread for something you tapped (a tag, a correction, a wipe). A failure (a full disk, the
+     * database closing for a restart) is written to the event log; uncaught it would close the app under your finger.
+     */
+    private fun background(what: String, block: suspend () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        try { block() }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { db.log("$what failed: ${e.javaClass.simpleName}: ${e.message}") }
+    }
 
     private suspend fun compute(base: ScreenInputs) = withContext(Dispatchers.IO) {
         val l = live.value
@@ -154,7 +150,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Asks for fresh screens; ignored while nothing is on screen (the next subscriber triggers one anyway). */
     fun refresh() { if (watching.value) poke.value = System.nanoTime() }
 
-    fun onResume() { _accessibilityOn.value = PankoAccessibility.instance != null; refresh(); recordScreenTime(); checkForUpdate() }
+    fun onResume() { _accessibilityOn.value = PankoAccessibility.instance != null; refresh(); recordScreenTime(); service?.appOpened(); checkForUpdate() }
 
     /** The daily update check (does nothing while it's off or when one ran in the last day); [force] for "Check now". */
     fun checkForUpdate(force: Boolean = false, done: (UpdateCheck.Result) -> Unit = {}) {
@@ -167,9 +163,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Screen time for recent nights (does nothing while it's off or without Usage Access). */
     fun recordScreenTime() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try { if (ScreenTimeRecorder.record(getApplication(), db, prefs) > 0) refresh() } catch (_: Exception) {}
-        }
+        background("Screen time") { if (ScreenTimeRecorder.record(getApplication(), db, prefs) > 0) refresh() }
     }
 
     override fun onCleared() { prefs.removeListener(prefsListener); super.onCleared() }
@@ -191,7 +185,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val service: RingService? get() = RingService.instance
 
     fun sync() = service?.syncNow(1)
-    fun syncWeek() = service?.syncNow(6)
 
     /** Reads a firmware file the user picked: the image, or why it can't go on the ring, in plain words. */
     suspend fun readFirmware(uri: Uri): Result<FirmwareImage> = withContext(Dispatchers.IO) {
@@ -225,25 +218,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Newer firmware than the ring runs, not put off: the update sheet shows while this is set. */
     val firmwareOffer: StateFlow<FirmwareOfferUi?> = _firmwareOffer.asStateFlow()
     private var skippedFiles = emptySet<String>()
-    private val _firmwareAvailable = MutableStateFlow<FirmwareImage?>(null)
     /**
-     * Newer firmware than the connected ring runs, whether or not its sheet was put off: the Ring page keeps a button
-     * for it, so an update that was put off or that failed can be started again without waiting for the sheet.
+     * The newest firmware this app carries that is newer than the ring's, whatever "Install later" said: the Ring page
+     * keeps an Update button for it, so putting the prompt off never leaves an update out of reach.
      */
+    private val _firmwareAvailable = MutableStateFlow<FirmwareImage?>(null)
     val firmwareAvailable: StateFlow<FirmwareImage?> = _firmwareAvailable.asStateFlow()
 
     /** Looks in the app and the phone's firmware folder for something newer than the connected ring runs. */
-    fun checkFirmwareOffer() = viewModelScope.launch(Dispatchers.IO) {
+    fun checkFirmwareOffer() = background("Looking for ring updates") {
         val l = live.value
-        if (!l.connected || prefs.demoRing) { _firmwareOffer.value = null; _firmwareAvailable.value = null; return@launch }
-        if (firmware.value.running) { _firmwareOffer.value = null; return@launch }
-        val (entries, bad) = try { firmwareLibrary.scan() } catch (e: Exception) { db.log("Firmware folder unreadable: ${e.message}"); return@launch }
+        if (!l.connected || prefs.demoRing) { _firmwareOffer.value = null; _firmwareAvailable.value = null; return@background }
+        if (firmware.value.running) { _firmwareOffer.value = null; return@background }
+        val (entries, bad) = try { firmwareLibrary.scan() } catch (e: Exception) { db.log("Firmware folder unreadable: ${e.message}"); return@background }
         bad.filter { it.first !in skippedFiles }.forEach { db.log("Firmware file ${it.first} left out: ${it.second}") }
         skippedFiles = bad.map { it.first }.toSet()
         val pick = FirmwareOffer.pick(entries.map { it.image }, l.firmware, firmwareLibrary.snoozed(System.currentTimeMillis()))
-        val from = FirmwareImage.ringNumber(l.firmware)?.let { if (it >= 200) "1.$it" else "V$it" }
-        _firmwareAvailable.value = FirmwareOffer.pick(entries.map { it.image }, l.firmware)
-        _firmwareOffer.value = pick?.let { p -> FirmwareOfferUi(p, entries.first { it.image === p }.notes, from) }
+        val from = FirmwareImage.ringLabel(l.firmware)
+        _firmwareAvailable.value = FirmwareOffer.pick(entries.map { it.image }, l.firmware, emptySet())
+        _firmwareOffer.value = pick?.let { p -> FirmwareOfferUi(p, entries.firstOrNull { it.image === p }?.notes, from) }
     }
 
     fun installOfferedFirmware(image: FirmwareImage) { _firmwareOffer.value = null; updateFirmware(image) }
@@ -261,6 +254,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Developer: a heart-rate reading with the raw pulse stream on (firmware V124+). The outcome goes to the event log. */
     fun recordPulse() = service?.recordPulse()
     fun markPulse() = service?.markPulse()
+    /** Developer: a watch or chest strap's heart rate, recorded beside the ring's ([ReferenceHeart]). */
+    val referenceHeart: StateFlow<ReferenceHeart.State> = ReferenceHeart.state
+    fun toggleReferenceHeart() { if (referenceHeart.value.on) service?.stopReferenceHeart() else service?.startReferenceHeart() }
+
+    fun startWorkout(kind: panko.core.Workout.Kind) = service?.startWorkout(kind)
+    fun stopWorkout() = service?.stopWorkout()
+    fun markActivity(label: String) = service?.markActivity(label)
+    private fun loadWorkouts() = background("Reading workouts") { _workouts.value = db.workouts(120) }
 
     /**
      * Saves a reading you took with another device. A temperature taken in the last 5 minutes is paired with a fresh
@@ -279,7 +280,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             chip = (fresh ?: live.value.takeIf { it.chipTemp != null && now - it.chipTempAtUtc <= 300 })?.chipTemp
         }
         val saved = r.copy(ringChip = chip, enteredUtc = now)
-        val id = withContext(Dispatchers.IO) { db.putManual(saved) }
+        val id = try { withContext(Dispatchers.IO) { db.putManual(saved) } }
+            catch (e: Exception) { db.log("Saving a reading failed: ${e.javaClass.simpleName}: ${e.message}"); done("Couldn't save: ${e.message}"); return@launch }
         refresh()
         val hc = if (!prefs.healthConnect) null else withContext(Dispatchers.IO) {
             runCatching { HealthConnectSync.writeManual(getApplication(), listOf(saved.copy(id = id))) }
@@ -295,7 +297,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Deletes a reading you typed in, here and in Health Connect. */
-    fun removeReading(r: ManualReading) = viewModelScope.launch(Dispatchers.IO) {
+    fun removeReading(r: ManualReading) = background("Deleting the reading") {
         db.removeManual(r.id)
         refresh()
         if (prefs.healthConnect) runCatching { HealthConnectSync.deleteManual(getApplication(), r) }
@@ -313,6 +315,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Connects to the chosen ring, starting the service if needed. */
     fun connectTo(address: String, name: String?) {
         prefs.ringAddress = address; prefs.ringName = name; prefs.keepConnected = true
+        // a factory ring says its colour in its name; keep it, because after Panko's firmware it no longer does
+        RingCatalog.fromName(name)?.let { if (RingNames.of(prefs.ringColours, address) == null) prefs.colourRing(address, it.colour) }
         val s = service
         if (s != null) s.connectTo(address, name) else startService()
     }
@@ -432,7 +436,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun requestFeatures() = service?.send(Commands.features())
 
     /** Recent packets and events for the developer page (read off the main thread). */
-    suspend fun developerLog() = withContext(Dispatchers.IO) { db.recentRaw(60) to db.recentLog(60) }
+    suspend fun developerLog() = withContext(Dispatchers.IO) {
+        try { db.recentRaw(60) to db.recentLog(60) } catch (e: Exception) { emptyList<panko.app.data.Db.Packet>() to listOf(System.currentTimeMillis() to "The logs couldn't be read: ${e.message}") }
+    }
 
     // ---- gestures -------------------------------------------------------------------------------------
 
@@ -447,12 +453,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setCalibrating(on: Boolean) { service?.calibrating = on }
 
-    /** Gestures › Spells › Record moves: the ring streams at 50 a second while it's open. */
-    fun setRecordingMoves(on: Boolean) { service?.setRecordingMoves(on) }
-
-    /** Spells on or off, or the spellbook changed: the ring service re-reads them and sets the stream's rate. */
-    fun updateSpells(change: panko.app.data.Prefs.() -> Unit) { prefs.change(); service?.reloadGestureSettings(); service?.refreshSensors() }
-
     val samples get() = RingService.samples
 
     /** Live packets for the developer console. */
@@ -465,13 +465,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun addTag(name: String) {
         val clean = name.trim().take(40)
         if (clean.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) { db.addTag(LocalDate.now(), clean, System.currentTimeMillis() / 1000); refresh() }
+        background("Adding the tag") { db.addTag(LocalDate.now(), clean, System.currentTimeMillis() / 1000); refresh() }
     }
 
     /** A caffeinated drink: a tag like any other, plus its mg as a reading at the same moment. */
     fun addCaffeine(drink: Caffeine.Drink) {
         val mg = prefs.caffeineMg(drink)
-        viewModelScope.launch(Dispatchers.IO) {
+        background("Adding the drink") {
             val t = System.currentTimeMillis() / 1000
             db.addTag(LocalDate.now(), drink.label, t)
             db.putReading(ReadingKind.CAFFEINE, t, mg, null, null, drink.label)
@@ -481,16 +481,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** "How do you feel?" this morning (1–5): stored, and Ready's tuning fitted again. */
     fun setFeel(feel: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try { FeelCheckIn.record(panko, feel) } catch (e: Exception) { db.log("Feel answer failed: ${e.message}") }
-            refresh()
-        }
+        background("Feel answer") { try { FeelCheckIn.record(panko, feel) } finally { refresh() } }
     }
 
     /** Back to plain Ready; answers from now on start a new tuning. */
     fun resetTuning() { FeelCheckIn.reset(prefs); refresh() }
 
-    fun removeTag(id: Long) { viewModelScope.launch(Dispatchers.IO) { db.removeTag(id); refresh() } }
+    fun removeTag(id: Long) { background("Removing the tag") { db.removeTag(id); refresh() } }
 
     // ---- fix this night (Sleep) ---------------------------------------------------------------------
 
@@ -515,18 +512,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addNightEdit(e: panko.core.NightEdits.Edit) {
-        viewModelScope.launch(Dispatchers.IO) { db.addNightEdit(e.copy(madeUtc = System.currentTimeMillis() / 1000)); panko.screenEngine().touch(e.date); refresh() }
+        background("Saving the night's correction") { db.addNightEdit(e.copy(madeUtc = System.currentTimeMillis() / 1000)); panko.screenEngine().touch(e.date); refresh() }
     }
 
-    fun undoNightEdit(day: LocalDate) { viewModelScope.launch(Dispatchers.IO) { db.undoNightEdit(day); panko.screenEngine().touch(day); refresh() } }
+    fun undoNightEdit(day: LocalDate) { background("Undoing the night's correction") { db.undoNightEdit(day); panko.screenEngine().touch(day); refresh() } }
 
-    fun resetNight(day: LocalDate) { viewModelScope.launch(Dispatchers.IO) { db.resetNight(day); panko.screenEngine().touch(day); refresh() } }
+    fun resetNight(day: LocalDate) { background("Resetting the night") { db.resetNight(day); panko.screenEngine().touch(day); refresh() } }
 
     fun wipeAll() {
         val s = service
         // with the ring connected, the wipe runs on its thread so a sync in flight can't undo it
-        if (s != null) s.wipe { localVersion.value++; refresh() }
-        else viewModelScope.launch(Dispatchers.IO) { db.wipe(); prefs.historyCompleteUtc = 0; prefs.syncLedger = null; prefs.restNextSeq = 0; localVersion.value++; refresh() }
+        if (s != null) s.wipe { localVersion.value++; refresh(); loadWorkouts() }
+        else background("Wiping the data") { db.wipe(); prefs.historyCompleteUtc = 0; prefs.syncLedger = null; prefs.restNextSeq = 0; localVersion.value++; refresh(); loadWorkouts() }
     }
 
     suspend fun export(uri: Uri): String = withContext(Dispatchers.IO) {
@@ -546,7 +543,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Clears the logs up to the end of [through] (a day in the phone's time zone), or all of them. */
-    fun clearLogs(through: java.time.LocalDate? = null) = viewModelScope.launch(Dispatchers.IO) {
+    fun clearLogs(through: java.time.LocalDate? = null) = background("Clearing the logs") {
         db.clearLogs(through?.plusDays(1)?.atStartOfDay(java.time.ZoneId.systemDefault())?.toInstant()?.toEpochMilli())
         countedVersion = -1L; refresh()   // logs aren't on any screen: just recount
     }
@@ -583,6 +580,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             app.packageManager.getLaunchIntentForPackage(app.packageName)
                 ?.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)?.let(app::startActivity)
             android.os.Process.killProcess(android.os.Process.myPid())
+        }
+    }
+
+    // ---- start ---------------------------------------------------------------------------------------
+    // Last in the class on purpose. These launches run at once (Main.immediate), and Kotlin fills in properties from
+    // top to bottom: anything declared below an init block is still null while it runs. Build 155 crashed on every
+    // start that way. At the bottom there is nothing below. MainViewModelTest starts the app to prove it.
+
+    init {
+        viewModelScope.launch {
+            _screens.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { watching.value = it; if (it) refresh() }
+        }
+        viewModelScope.launch { live.map { it.dataVersion }.distinctUntilChanged().collect { refresh() } }
+        // live step pushes arrive with every step; a screen refresh every few seconds is plenty
+        viewModelScope.launch { live.map { Triple(it.todaySteps, it.battery, it.onCharger) }.distinctUntilChanged().sample(4_000).collect { refresh() } }
+        // a finished spot check adds a reading worth showing straight away
+        viewModelScope.launch { live.map { it.spot?.running }.distinctUntilChanged().collect { if (it == false) refresh() } }
+        // a workout that just ended is in the list (also read once at start: running is null then)
+        viewModelScope.launch { live.map { it.workout?.running }.distinctUntilChanged().collect { if (it != true) loadWorkouts() } }
+        // the clock moves even when nothing else does ("5 min ago", a new day at midnight)
+        viewModelScope.launch { while (true) { delay(60_000); refresh() } }
+        viewModelScope.launch {
+            combine(poke, settings, dates.getValue(DayScreen.SLEEP), dates.getValue(DayScreen.HEART), dates.getValue(DayScreen.ACTIVITY)) { _, s, sd, hd, ad ->
+                ScreenInputs(s.user, sd, hd, ad)
+            }.conflate().collect { compute(it) }
         }
     }
 }

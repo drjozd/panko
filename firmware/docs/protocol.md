@@ -31,6 +31,12 @@ without guessing from the version number.
 | `bc` / `bc 02` / `bc 01 on green_min(u32) dark_max(u32) ir_min(u32)` (1.215) | light wear check: state / thresholds / turn it on (1) or off (0) and set the thresholds (0 = built-in: green 25000, dark 320000 (268000 up to 1.216), infrared 22000; back to these on restart) | state: `bc 00 on off_finger hold_reason current_reason readings_ended(u16 @6) ir_back(u32 @8) green_back(u32 @12) dark(u32 @16)` (the last heart-rate reading's probe); thresholds (`bc 01`/`bc 02`): `bc 01 on green_min(u32 @3) dark_max(u32 @7) ir_min(u32 @11)`; unasked: `bc 03 reason` a live reading on hold (no finger, light off), `bc 04` the finger is back and it carries on |
 
 ## Light wear check (1.215)
+**Walking readings are kept, marked moving (1.224).** Up to 1.223 a timed reading whose value sat on the walking
+rhythm (within 8 % of 0.5, 1, 1.5 or 2 times the step rate) was dropped and the minute logged no heart rate. Now the
+minute log keeps it with the moving flag (log flag 0x08, `16 a0` grade bit 1), like any reading taken on a moving
+hand. The four flag bits are all in use, so the log doesn't say which moving readings sat on the rhythm: the phone
+works that out from the minute's steps, shows them marked "while moving" and leaves them out of its figures.
+
 **Heartbeat proof (1.221).** A heart rate is only given while the pulse signal is big enough to be blood: the beat
 detector's measure of a beat's size (`level`) must be 350 or more (`PK_HR_MIN_LEVEL`, core/pk_hr.h). Measured 15 Dec:
 off the finger the signal swings 73-272 counts (desk, fabric, box, torch), on a warm finger 921-1088. This applies to
@@ -42,6 +48,14 @@ has x within 12 degrees of straight up or down; on a finger that pose is close t
 in a row that end flat and the ring counts as off (`b7` byte 1), whatever the chip's temperature, until it moves. No
 timed reading starts while it lies so; a reading the wearer asks for (`14`) still does. This comes on top of still and
 cold, which goes on catching a ring that lies on its side.
+
+**No measurement on a flat ring or on the charger (1.225).** Ten seconds flat without being moved are enough: from
+then on no reading of any kind starts (timed, rest window, oxygen, or one the wearer asks for with `14` or `23`: those
+are answered at once with their "done, no value" packet), and a reading already running is ended and keeps no value.
+The same holds on the charger, now also for a `14` reading. Only the accelerometer keeps running, to notice the ring
+being picked up; readings start again the moment it moves or leaves the flat pose. A timed reading does not
+wait the ten seconds: it is not started in a flat pose at all, and starts later in its minute if the pose changes. The minute log's off state (`b7`
+byte 1) still takes two still minutes, as in 1.222.
 
 **Still and cold = off (1.220).** The chip-temperature wear check of 1.211 (under 30 °C = off the finger) is now
 only made once the ring has lain still (no steps, movement count up to 5) for 10 minutes, then every 5 minutes while
@@ -121,25 +135,5 @@ A timed (`19`) or live (`14`) reading is judged as a whole before it reaches the
 - Streams stop on disconnect.
 - `FD` (SUOTA reboot) and the update path behave exactly as stock.
 
-## Ring spells (1.214, docs/flick-1.214.md)
-All dormant until `ba 01 01`. `b0` caps bit 0x20 says a build has them.
-
-| Cmd | Meaning | Reply |
-|---|---|---|
-| `ba` | spell state | `ba flags hz a_min_mg(u16 @3) j_min_mg(u16 @5) dom_x10 events(u16 @8) rejects(u16 @10) knocks_claimed(u16 @12) fifo_overruns(u16 @14) walk_drops(u16 @16) seq burst_id`; flags bit 0 armed, 1 reading 100 a second, 2 recorder on, 3 knock reports on (07 01), 4 a burst being sent. Counts from the detector since it was last armed. |
-| `ba 01 on` | arm (1) / disarm (0) the flick detector. Armed, connected and off the charger the accelerometer reads 100 a second; steps, the minute's movement and the `50` stream get the mean of each two readings (50 a second, as before), the knock detector the reading of each two whose magnitude moved further. On the charger it stays armed but pauses at 50 a second (100 again once lifted). Disarmed (recorder off too) on disconnect and 10 minutes after the last `ba` command (re-send while listening). If the accelerometer won't switch to 100 a second the ring disarms and sends an unasked `ba` state (armed 0); the app arms again after a pause. Never stored in flash. | `ba` state |
-| `ba 02 a_min(u16 mg) j_min(u16 mg/10 ms) snap(u16 mg) min_lobe_ms max_lobe_ms dom_x10 cool_10ms quiet_ms snap_pct shake_lobes settle_10ms [snap_win_10ms shake_win_10ms quiet_10mg freeze_10mg]` | thresholds (16 bytes at least; the rest optional). Each is clipped to a sane range (core/pk_flick.c `pk_flick_clip`). Defaults = the app's `FlickDetector.Config()`: `ba 02 b004 f401 dc05 1e 96 10 19 3c 3c 03 0a 19 3c 1e 1e`. Resets the detector. | `ba` state |
-| `ba 03 m` | recorder: 0 off, 1 on (only while armed), 2 one burst now | `ba` state |
-| `a0 32 [t]` | the green light (the charger's "full" light) for t x 10 ms, default 150 ms, 1 s at most; same rules as `a0 31` (not over a reading someone asked for; ends a rest window). `a0 30` ends it. | none |
-
-Ring to phone:
-- `06 03 prim dir strength pose dur seq`: a move, only while armed and 07 01 is on, and not while steps are being
-  counted. prim 1 flick, 2 snap, 3 shake; dir and pose 0..5 = +x -x +y -y +z -z (pose: gravity 150 ms before);
-  strength = the first lobe's peak in 1/16 g; dur = its length in 4 ms units; seq counts moves sent. Old apps log
-  unknown `06` codes and do nothing.
-- Knocks while armed: held 120 ms; a knock that was the jolt of a move (a lobe longer than 20 ms within 300 ms
-  before it, or a move decided meanwhile) is dropped, otherwise `06 02` goes out as before.
-- `bb id ff hz n prim dir strength pose dur lobes 16`: a recorder burst begins (prim as above, 4 a knock's jolt,
-  5 a group the detector turned down, 0 asked for), then `bb id first count x y z ...` with up to 5 readings of int8
-  x, y, z in 1/16 g (n readings in all, oldest first, at hz). The readings live in the heart-rate reading's memory:
-  a reading (or the oxygen check) that starts ends the burst.
+## Ring spells (1.214 to 1.222 only)
+Taken out in 1.223 for the space: `ba`, `bb`, `06 03` and `a0 32` are no longer answered, and `b0` caps bit 0x20 is clear.

@@ -13,8 +13,6 @@ recover, and the rules that keep rings alive.
   - `pk_hrq`: a heart-rate reading judged as a whole before it is logged: the seconds must agree, a value on the
     walking rhythm is turned down, and the hand's movement grades what is left (`tests/test_hrq.c`).
   - `pk_log`: the minute log in SPI flash, safe against power cuts, numbered for "everything after N" syncs.
-  - `pk_flick` (1.214): flicks, wrist snaps and shakes for ring spells, the integer twin of the app's
-    `FlickDetector.kt` (`tests/test_flick.c`, synthetic signals at 50 and 100 a second; docs/flick-1.214.md).
 - `make -C firmware test` also compiles `image/src/pk_app.c` and `ring_motion.c` against stand-ins for the kit's
   headers (`image/tests/stubs_app`): a compile check, not a build. `make -C firmware size` estimates code and retained
   RAM for the Cortex-M0+ with clang.

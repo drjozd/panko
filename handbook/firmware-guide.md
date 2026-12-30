@@ -21,7 +21,7 @@ detail is in [`firmware/image/README.md`](../firmware/image/README.md) (the imag
 
 Wear detection (heartbeat proof, still-and-cold, the wear rule per quarter hour), rest windows (HRV, breathing rate,
 irregular beats, overnight oxygen), a minute log read by sequence number, readings graded for movement, a 20/50 Hz
-accelerometer stream and raw pulse frames, ring spells at 100 Hz, chip temperature, battery in millivolts with a
+accelerometer stream and raw pulse frames, chip temperature, battery in millivolts with a
 better curve, the trial boot and the `FAC` escape hatch, and stricter checks on incoming updates than stock makes.
 
 ## Version history
@@ -40,7 +40,7 @@ better curve, the trial boot and the `FAC` escape hatch, and stricter checks on 
 | 1.211 | Chip-temperature wear check (under 30 °C = off), `b7` |
 | 1.212 | Battery read no longer skipped while a heart-rate reading runs |
 | 1.213 | New battery curve with a learned full-charge voltage; millivolts in `0b` and `b0` |
-| 1.214 | Ring spells (`ba`, `06 03`, `bb`), accelerometer at 100 Hz while armed |
+| 1.214 | Ring spells (`ba`, `06 03`, `bb`), accelerometer at 100 Hz while armed. Removed again in 1.223 |
 | 1.215–1.216 | Light-based wear check (infrared and green probes), live reading waits for the finger |
 | 1.217 | Bright light no longer counts as "no finger" (daylight through the ring's clear band did that all day outdoors) |
 | 1.218 | Never flashed |
@@ -48,6 +48,9 @@ better curve, the trial boot and the `FAC` escape hatch, and stricter checks on 
 | 1.220 | Temperature wear check only on a ring that has lain still for 10 minutes |
 | 1.221 | Heartbeat proof: no heart rate unless the pulse signal is big enough to be blood (level ≥ 350) |
 | 1.222 | Flat and still = off: a ring lying flat (its hole upright) at the end of two still minutes counts as off until it moves. Timed readings stop; readings the wearer starts still run |
+| 1.223 | Ring spells removed (they did not work well enough), which frees about 10 KB of the image and about 10 KB of RAM for later work. `ba` and `bb` are no longer answered |
+| 1.224 | A timed reading whose value sits on the walking rhythm is kept and flagged as moving instead of dropped; the phone shows it marked "while moving" and leaves it out of its figures |
+| 1.225 | No measurement of any kind on a ring that has lain flat and unmoved for 10 seconds, or on the charger; a running reading is ended without a value. Readings start again the moment it is picked up |
 
 The lesson in rows 1.215–1.222 is in [health-signals-and-limits.md](health-signals-and-limits.md#telling-worn-from-not-worn).
 
@@ -85,7 +88,7 @@ the SDK you can still change and test everything in `firmware/core` and compile-
 (`make -C firmware test`).
 
 Before a build is offered to anyone, run as well: `make -C firmware test`, `compare_ppg.sh` (the sensor's register
-state must equal stock's in every scenario: 22 of 22), `check_rest.py`, `check_spells.py`, the trial-boot fallback
+state must equal stock's in every scenario: 22 of 22), `check_rest.py`, the trial-boot fallback
 in the emulator (`ring_emu.py --overlay 64000=<spent record> --max-boots 2`), and read the retained-RAM figure from
 the ELF.
 
@@ -119,9 +122,9 @@ Keep the phone beside the ring during an install; it takes under a minute. The r
 
 ## Constraints to design within
 
-- **Size:** 49,152 bytes for header + code. 1.222 is 46,800.
-- **Retained RAM:** 2,800 bytes, about 30 free. New state has to be tiny or reuse memory that is idle at the time
-  (the spell recorder borrows the heart-rate reading's buffer). Heavy signal processing belongs on the phone, fed by
+- **Size:** 49,152 bytes for header + code. 1.225 is 37,200 (1.222, the last with spells, was 46,800).
+- **Retained RAM:** 2,800 bytes. It was within about 30 bytes of full up to 1.222; taking the spells out in 1.223 freed
+  room, but read the figure from the ELF before adding state. Heavy signal processing belongs on the phone, fed by
   the raw streams.
 - **Battery:** about 16 mAh. The optical sensor is the big cost; the accelerometer FIFO is polled on a timer
   (500 ms, 100 ms while streaming), which is the next thing worth moving to the accelerometer's interrupt.

@@ -199,6 +199,9 @@ static void units(void)
         CHECK(abs(pk_hrq_cadence(&q) - 110) <= 1, "cadence %d", pk_hrq_cadence(&q));
         uint8_t v = pk_hrq_result(&q, &g);
         CHECK(g == cases[c].want && (v != 0) == (g == PK_HRQ_MOVING), "%d beats at 110 steps a minute: value %d grade %d", cases[c].bpm, v, g);
+        /* the minute log's view (1.224): the same grade, and the value even on the rhythm */
+        uint8_t g2, kept = pk_hrq_verdict(&q, &g2);
+        CHECK(g2 == g && abs(kept - cases[c].bpm) <= 1, "%d beats at 110 steps a minute: the log keeps %d grade %d", cases[c].bpm, kept, g2);
     }
     /* seven steps are no rhythm yet; pauses and bounces aren't steps of it */
     pk_hrq_reset(&q);

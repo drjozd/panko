@@ -9,7 +9,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import panko.app.ring.RingService
 import panko.app.ui.PankoRoot
 import panko.app.ui.theme.PankoTheme
 import androidx.lifecycle.compose.collectAsStateWithLifecycle

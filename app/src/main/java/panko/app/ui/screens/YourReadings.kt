@@ -30,7 +30,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import panko.app.R
 import panko.app.data.YourReadings
-import panko.app.ui.Format
 import panko.app.ui.components.CardTitle
 import panko.app.ui.components.ConfirmDialog
 import panko.app.ui.components.Hairline

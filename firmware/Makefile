@@ -9,7 +9,6 @@ test: $(TESTS) build/test_suota build/test_trial build/test_image.bin build/appc
 	@set -e; for t in $(TESTS); do ./$$t; done
 	./build/test_suota build/test_image.bin
 	./build/test_trial
-	python3 image/tests/emu/check_spells.py --static
 
 # The update receiver and flash driver of the ring image, against a model of the SPI flash chip (no vendor kit needed).
 build/test_suota: image/tests/test_suota.c image/src/pk_suota.c image/src/pk_flash.c image/src/*.h image/tests/stubs/*.h

@@ -154,7 +154,4 @@ class ScreenEngine(private val store: HealthStore, val zone: ZoneId) {
         val insights = Insights(store, zone, i.settings, nowUtc, nights, dips, ups)
         return if (sleep) insights.explainSleep(date) else insights.explainReady(date)
     }
-
-    /** Nights currently cached, for tests. */
-    val cachedNights: Int get() = nights.size
 }

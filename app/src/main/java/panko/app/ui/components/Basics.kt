@@ -28,7 +28,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -59,26 +58,79 @@ object Space {
     val gutter = 20.dp
 }
 
-/** The basic container. Light mode gets a hairline border; dark mode separates by tone alone. */
+/**
+ * One section of a page: a hairline, air, then the content on the page itself. No box, so what belongs together is
+ * said by distance. A section that has to stand off the page (a console, a warning) passes a [color] and is filled,
+ * and so is one that is pressed as a whole ([onClick]).
+ */
 @Composable
 fun PankoCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     onClickLabel: String? = null,
     padding: PaddingValues = PaddingValues(Space.xl),
-    color: Color = Panko.colors.surface,
+    color: Color = Color.Unspecified,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val c = Panko.colors
-    val shape = RoundedCornerShape(24.dp)
-    val border = if (c.isDark) null else BorderStroke(1.dp, c.outline)
-    val inner: @Composable () -> Unit = { Column(Modifier.padding(padding), content = content) }
+    // a section you can press (a ring to choose in the setup steps) is always filled, so it reads as a button
     if (onClick != null) {
-        Surface(onClick = onClick, modifier = modifier.fillMaxWidth().semantics { if (onClickLabel != null) contentDescription = onClickLabel },
-            shape = shape, color = color, border = border, content = inner)
-    } else {
-        Surface(modifier = modifier.fillMaxWidth(), shape = shape, color = color, border = border, content = inner)
+        Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (color != Color.Unspecified) color else Panko.colors.surfaceRaised)
+            .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick).padding(padding), content = content)
+        return
     }
+    if (color != Color.Unspecified) {
+        Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(color).padding(padding), content = content)
+        return
+    }
+    Column(modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Panko.colors.outline))
+        Column(Modifier.fillMaxWidth().padding(top = padding.calculateTopPadding(), bottom = (padding.calculateBottomPadding() - Space.s).coerceAtLeast(0.dp)),
+            content = content)
+    }
+}
+
+/** How sure a number is. Drawn the same way everywhere: a crisp mark, a soft one, a hollow one. */
+enum class Kind(val label: String) { MEASURED("Measured"), ESTIMATED("Estimated"), OURS("Our own score") }
+
+@Composable
+fun KindTag(kind: Kind, modifier: Modifier = Modifier) {
+    val c = Panko.colors
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.Canvas(Modifier.size(14.dp)) {
+            when (kind) {
+                Kind.MEASURED -> drawCircle(c.text, 5.dp.toPx())
+                Kind.ESTIMATED -> drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(0f to c.text, 0.35f to c.text.copy(alpha = 0.75f), 1f to c.text.copy(alpha = 0f),
+                    radius = 7.dp.toPx()), 7.dp.toPx())
+                Kind.OURS -> drawCircle(c.text, 4.5.dp.toPx(), style = androidx.compose.ui.graphics.drawscope.Stroke(1.75.dp.toPx()))
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(kind.label, style = Panko.type.caption, color = c.textMuted, maxLines = 1)
+    }
+}
+
+/**
+ * How a number came to be, always in view: the sum itself, then what it was checked against and what it can't tell.
+ */
+@Composable
+fun HowWeKnow(formula: String?, vararg rows: Pair<String, String>) {
+    val c = Panko.colors
+    Column(Modifier.fillMaxWidth().padding(top = Space.l).clip(RoundedCornerShape(14.dp)).background(c.surfaceRaised).padding(horizontal = Space.l, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        Text("How we know", style = Panko.type.bodyStrong, color = c.text)
+        if (formula != null) Text(formula, style = Panko.type.formula, color = c.text)
+        for ((what, text) in rows) Row(Modifier.fillMaxWidth()) {
+            Text(what, style = Panko.type.caption, color = c.textMuted, modifier = Modifier.width(76.dp).padding(end = Space.s))
+            Text(text, style = Panko.type.caption, color = c.text, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+/** Tappable words: ink, underlined, with a full-height touch target. */
+@Composable
+fun LinkText(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Text(text, style = Panko.type.label.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline), color = Panko.colors.text,
+        modifier = modifier.minimumInteractiveComponentSize().clickable(role = Role.Button, onClick = onClick).padding(vertical = Space.xs))
 }
 
 /** Small label above a value, e.g. "Asleep" over "7 h 05 m". */
@@ -89,10 +141,11 @@ fun Overline(text: String, modifier: Modifier = Modifier, color: Color = Panko.c
 
 /** The heading of a card. */
 @Composable
-fun CardTitle(text: String, modifier: Modifier = Modifier, trailing: String? = null) {
+fun CardTitle(text: String, modifier: Modifier = Modifier, trailing: String? = null, kind: Kind? = null) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(text, style = Panko.type.title, color = Panko.colors.text, modifier = Modifier.weight(1f))
         if (trailing != null) Text(trailing, style = Panko.type.caption, color = Panko.colors.textMuted)
+        if (kind != null) KindTag(kind, Modifier.padding(start = Space.m))
     }
 }
 
@@ -168,25 +221,26 @@ fun Pill(text: String, color: Color = Panko.colors.textMuted, background: Color 
     }
 }
 
-/** Number over label, on a sunken tile. */
+/** Number over label. The metric's [color] is a short bar above the number, which itself stays ink. */
 @Composable
-fun StatTile(value: String, label: String, modifier: Modifier = Modifier, color: Color = Panko.colors.text) {
-    Column(modifier.clip(RoundedCornerShape(16.dp)).background(Panko.colors.surfaceRaised).padding(horizontal = Space.m, vertical = Space.m)) {
-        Text(value, style = Panko.type.numberSmall, color = color, maxLines = 1)
-        Text(label, style = Panko.type.caption, color = Panko.colors.textMuted, maxLines = 1)
+fun Stat(value: String, label: String, modifier: Modifier = Modifier, color: Color? = null) {
+    Column(modifier) {
+        if (color != null) { Box(Modifier.width(22.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(color)); Spacer(Modifier.height(6.dp)) }
+        Text(value, style = Panko.type.numberSmall, color = Panko.colors.text, maxLines = 1)
+        Text(label, style = Panko.type.caption, color = Panko.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-fun StatRow(vararg tiles: Triple<String, String, Color?>) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-        for ((v, l, col) in tiles) StatTile(v, l, Modifier.weight(1f), col ?: Panko.colors.text)
+fun StatRow(vararg stats: Triple<String, String, Color?>) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.Bottom) {
+        for ((v, l, col) in stats) Stat(v, l, Modifier.weight(1f), col)
     }
 }
 
 @Composable
 fun PrimaryButton(text: String, modifier: Modifier = Modifier, @DrawableRes icon: Int? = null, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, modifier.heightIn(min = 52.dp), enabled = enabled, shape = RoundedCornerShape(18.dp),
+    Button(onClick, modifier.heightIn(min = 52.dp), enabled = enabled, shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Panko.colors.primary, contentColor = Panko.colors.onPrimary),
         contentPadding = PaddingValues(horizontal = Space.xl)) {
         if (icon != null) { PankoIcon(icon, null, tint = Panko.colors.onPrimary, size = 20.dp); Spacer(Modifier.width(Space.s)) }
@@ -197,7 +251,7 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, @DrawableRes icon
 @Composable
 fun SecondaryButton(text: String, modifier: Modifier = Modifier, @DrawableRes icon: Int? = null, tint: Color = Panko.colors.text,
                     enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick, modifier.heightIn(min = 52.dp), enabled = enabled, shape = RoundedCornerShape(18.dp),
+    OutlinedButton(onClick, modifier.heightIn(min = 52.dp), enabled = enabled, shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, Panko.colors.outline),
         colors = ButtonDefaults.outlinedButtonColors(containerColor = Panko.colors.surfaceRaised, contentColor = tint),
         contentPadding = PaddingValues(horizontal = Space.l)) {
@@ -286,7 +340,7 @@ fun EmptyState(@DrawableRes icon: Int, title: String, body: String, action: (@Co
 @Composable
 fun Callout(text: String, title: String? = null, @DrawableRes icon: Int = R.drawable.ic_info, color: Color = Panko.colors.warn) {
     val c = Panko.colors
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(color.copy(alpha = if (c.isDark) 0.12f else 0.10f)).padding(Space.l)) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(color.copy(alpha = if (c.isDark) 0.12f else 0.10f)).padding(Space.l)) {
         PankoIcon(icon, null, tint = color, size = 20.dp)
         Spacer(Modifier.width(Space.m))
         Column {

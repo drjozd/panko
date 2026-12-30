@@ -47,8 +47,6 @@ import panko.app.R
 import panko.app.data.AppSettings
 import panko.app.ring.Actions
 import panko.app.ring.LiveRing
-import panko.app.ui.Format
-import panko.app.ui.components.Callout
 import panko.app.ui.components.CardTitle
 import panko.app.ui.components.Hairline
 import panko.app.ui.components.PankoCard
@@ -57,7 +55,6 @@ import panko.app.ui.components.PankoIcon
 import panko.app.ui.components.PankoSwitch
 import panko.app.ui.components.Pill
 import panko.app.ui.components.PrimaryButton
-import panko.app.ui.components.RoundIconButton
 import panko.app.ui.components.SecondaryButton
 import panko.app.ui.components.SettingRow
 import panko.app.ui.components.Space
@@ -77,7 +74,6 @@ data class GestureActions(
     val setEnterPct: (Int) -> Unit = {},
     val setSettleMs: (Int) -> Unit = {},
     val setIdleOffMin: (Int) -> Unit = {},
-    val setBuzz: (Boolean) -> Unit = {},
     val openAccessibility: () -> Unit = {},
     val setBroadcast: (Boolean) -> Unit = {},
     val setKnock: (Boolean) -> Unit = {},
@@ -96,10 +92,6 @@ data class GestureActions(
     val restoreGestures: () -> Unit = {},
     /** Calls, camera and automatic presets. */
     val context: ContextGestureActions = ContextGestureActions(),
-    /** Spells › Record moves: the motion recorder page. */
-    val recordMoves: () -> Unit = {},
-    val setSpellsOn: (Boolean) -> Unit = {},
-    val saveSpells: (List<panko.core.SpellEngine.Spell>) -> Unit = {},
 )
 
 /** One name per pose, used on this screen and in calibration. */
@@ -142,7 +134,7 @@ fun GesturesScreen(s: AppSettings, live: LiveRing, accessibilityOn: Boolean, act
         Modifier.fillMaxSize(),
         state = listState,
         contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.l,
-            bottom = if (asTab) panko.app.ui.components.floatingNavClearance() else Space.xxl),
+            bottom = if (asTab) panko.app.ui.components.bottomNavClearance() else Space.xxl),
         verticalArrangement = Arrangement.spacedBy(Space.m),
     ) {
         item {
@@ -174,8 +166,6 @@ fun GesturesScreen(s: AppSettings, live: LiveRing, accessibilityOn: Boolean, act
                 Hairline()
                 SettingRow("Automatic presets", null, contextSummary(s), icon = R.drawable.ic_sync) { section = "Automatic presets" }
                 Hairline()
-                SettingRow("Spells", null, spellsSummary(s), icon = R.drawable.ic_psychology) { section = "Spells" }
-                Hairline()
                 SettingRow("Tuning", null, "Recalibrate, readings a second, tilt needed, hold time", icon = R.drawable.ic_settings) { section = "Tuning" }
             }
         }
@@ -188,7 +178,6 @@ fun GesturesScreen(s: AppSettings, live: LiveRing, accessibilityOn: Boolean, act
                 "Bluetooth remote" -> RemoteCard(s, remote, actions)
                 "Control other apps" -> OtherAppsCard(s, accessibilityOn, actions)
                 "Automatic presets" -> ContextGesturesCard(s, accessibilityOn, actions.context)
-                "Spells" -> SpellbookCard(s, actions, accessibilityOn)
                 else -> TuningCard(s, actions, live.connected)
             }
         }

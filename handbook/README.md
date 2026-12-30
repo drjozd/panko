@@ -7,7 +7,7 @@ can carry the work on. [`AGENTS.md`](../AGENTS.md) is the short version with the
 |---|---|
 | [ring-hardware.md](ring-hardware.md) | The chip, sensors, pin map, flash and RAM layout, boot chain, model codes, the ring family it belongs to |
 | [stock-protocol.md](stock-protocol.md) | The Bluetooth protocol of the ring's original firmware (service `56ff`), packet by packet, with its quirks |
-| [../firmware/docs/protocol.md](../firmware/docs/protocol.md) | What Panko's firmware adds: commands `b0`–`bc`, wear detection, rest windows, ring spells |
+| [../firmware/docs/protocol.md](../firmware/docs/protocol.md) | What Panko's firmware adds: commands `b0`–`bc`, wear detection, rest windows |
 | [../firmware/docs/update-path.md](../firmware/docs/update-path.md) | How firmware is installed over Bluetooth (SUOTA), and what a replacement must copy exactly |
 | [firmware-guide.md](firmware-guide.md) | How the firmware is organised, built, tested, flashed and recovered; version history; what each safeguard is for |
 | [app-guide.md](app-guide.md) | How the Android app is organised, how data flows, how to add a command, a calculation or a screen |
@@ -28,7 +28,6 @@ can carry the work on. [`AGENTS.md`](../AGENTS.md) is the short version with the
 | Trial boot | A new image must hear from a phone within a few starts or the ring falls back to the factory image |
 | Rest window | Two minutes of pulse taken by the ring itself while the hand is still: HRV, breathing, then an oxygen check |
 | Minute log | The ring's own record of each minute (steps, heart rate, movement, temperature, battery) in flash |
-| Ring spells | Flicks, snaps and shakes detected on the ring and mapped to phone actions |
 | Knock | A sharp tap or clench the ring reports instantly as `06 02` |
 | Pose | One of six calibrated hand orientations used for gesture navigation |
 | PPG | The optical pulse sensor (green for heart rate, red and infrared for oxygen) |

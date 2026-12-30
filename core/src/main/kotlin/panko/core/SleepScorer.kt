@@ -11,6 +11,8 @@ import kotlin.math.roundToInt
  * Builds one night of sleep from per-minute data, in two tiers:
  *
  *  1. RING  — the ring's own 0x11 sleep codes (0 awake, 1–79 light, ≥ 80 deep), when it wrote enough of them.
+ *     Its awake minutes are trimmed first ([trimAwake]) and the night runs from the first to the last settled sleep
+ *     ([settled]): untrimmed, the ring's rule called three times the awake minutes a sleep lab saw.
  *  2. ESTIMATED — Panko's own detection from step minutes (0x10), stored heart-rate minutes (0x16) and,
  *     if overnight mode was on, accelerometer movement minutes. Actigraphy-style: find the longest
  *     still period of the night and mark moving minutes awake.
@@ -65,6 +67,8 @@ object SleepScorer {
         val notes: List<String>,
     ) {
         val asleepMin: Int get() = deepMin + lightMin + remMin
+        /** Wake-ups of [LONG_WAKE_MIN] minutes or more: the ones restfulness counts. [awakeBouts] has the brief ones too. */
+        val longWakeUps: Int get() = longWakeUps(stages)
         val spanMin: Int get() = stages.size
     }
 
@@ -110,12 +114,14 @@ object SleepScorer {
         val hrInWindow = input.heartRate.filterKeys { it in winStart until winEnd }.filterValues { it in 30..220 }
 
         // Ring-scored minutes in the window.
-        val codes = IntArray(n) { -1 }
+        val ringCodes = IntArray(n) { -1 }
         var codeCount = 0
         for (i in 0 until n) {
             val c = input.sleepCodes[t0 + i * 60L] ?: continue
-            codes[i] = c; codeCount++
+            ringCodes[i] = c; codeCount++
         }
+        // the period is found on the ring's codes as sent; which minutes inside it were awake, on the trimmed ones
+        val codes = trimAwake(ringCodes)
 
         // the ring sends an all-zero block every day (dated 23:45), so "has steps" means real, non-zero steps
         val stepsInWindow = input.steps.any { (t, v) -> t in winStart until winEnd && v > 0 }
@@ -132,14 +138,14 @@ object SleepScorer {
         }
         val estimated = (period as? Period.Found)?.let { refineWithHeartRate(it.start, it.end, hrInWindow, t0) }
         // The ring's own codes get the same proof of wear as the estimate: heart rate through the period, a sane length.
-        val ringPeriod = (if (codeCount >= 60) ringPeriod(codes) else null)?.takeIf { (s, e) ->
+        val ringPeriod = (if (codeCount >= 60) ringPeriod(ringCodes) else null)?.takeIf { (s, e) ->
             e - s <= MAX_PERIOD && wornShare(s, e, hrInWindow, t0) >= MIN_WORN_SHARE
         }
 
         val notes = mutableListOf<String>()
         val source: Source
-        val start: Int
-        val end: Int // exclusive
+        var start: Int
+        var end: Int // exclusive
         var stages: IntArray
         // Where the ring's period and Panko's estimate don't overlap at all, both long enough to be a night, the one
         // with the clearly slower heart is the night (26 Nov 2026: the estimate, its movement scale thrown by a new
@@ -195,6 +201,15 @@ object SleepScorer {
                     else -> LIGHT
                 }
             }
+            // The ring's period runs from its first asleep minute to its last, so a few still minutes while you lie
+            // awake before sleep or after waking stretch it. The night is from the first to the last settled sleep.
+            // A quarter of an hour the ring sent no codes for had no asleep minute in it (the ring only sends a block
+            // that has one), so it can't open or close the night: 30 Dec 2026, up at 07:00, the half hour without
+            // codes that followed was filled in as still, so asleep, and the night ran to 07:26.
+            val s0 = start
+            settled(IntArray(stages.size) { if (codes[s0 + it] < 0) AWAKE else stages[it] })?.let { (a, b) ->
+                if (b - a >= MIN_PERIOD) { stages = stages.copyOfRange(a, b); end = start + b; start += a }
+            }
             val missing = (start until end).count { codes[it] < 0 }
             if (missing > 0) notes.add("$missing min had no ring score and were filled from movement")
         } else if (estimated != null) {
@@ -225,7 +240,7 @@ object SleepScorer {
         val avgHr = if (hrNight.isEmpty()) null else hrNight.average().roundToInt()
         val eff = if (stages.isEmpty()) 0.0 else (deep + light + rem).toDouble() / stages.size
 
-        val contributors = scoreContributors(deep + light + rem, eff, bouts, stages.size, scoredDeep, onset, wake, zone, source, input.needMin)
+        val contributors = scoreContributors(deep + light + rem, eff, longWakeUps(stages), stages.size, scoredDeep, onset, wake, zone, source, input.needMin)
         val weights = mapOf("Total sleep" to 0.40, "Efficiency" to 0.15, "Restfulness" to 0.15, "Timing" to 0.15, "Deep sleep" to 0.15)
         val score = contributors.entries.sumOf { (k, v) -> v * (weights[k] ?: 0.0) }.roundToInt().coerceIn(0, 100)
         return Result.Scored(Night(date, source, onset, wake, stages, deep, light, awake, rem, bouts, eff, lowest, avgHr, score, contributors, notes))
@@ -328,7 +343,8 @@ object SleepScorer {
      * nothing to improve:
      *  - total sleep against your need (100 at or above it, about −37 per missing hour);
      *  - efficiency, asleep / in bed (100 from 95 %, 0 at 70 %);
-     *  - restfulness, wake-ups per hour (100 up to one every 4 h);
+     *  - restfulness, wake-ups of [LONG_WAKE_MIN] minutes or more per hour (100 up to one every 4 h). Brief ones don't
+     *    count: a sleep lab sees about twelve a night in healthy sleepers (see [trimAwake]), nearly all forgotten;
      *  - timing, the midpoint of sleep (100 between 00:00 and 03:30);
      *  - deep sleep share (100 from 13 %; for Panko's own estimate it counts half, since it is an estimate).
      */
@@ -375,6 +391,73 @@ object SleepScorer {
     private const val MIN_PERIOD = 180
     private const val MAX_PERIOD = 16 * 60
     private const val MIN_WORN_SHARE = 0.75
+    /** What a trimmed awake minute becomes: the ring's own light code. */
+    private const val TRIMMED_LIGHT = 40
+
+    /**
+     * Minutes taken off each end of a run of the ring's awake codes. The ring (firmware/core/pk_sleep.h) calls a minute
+     * awake when the weighted movement of the nine minutes around it is high, so one strong turn in bed marks five
+     * minutes awake: the two before it and the two after as well.
+     *
+     * Checked on the 23 people of Walch et al. 2019 (PhysioNet "sleep-accel": a watch's raw movement beside a sleep
+     * lab's scoring) whose watch recorded at the ring's 50 samples a second, their movement counted the way the ring
+     * counts it. Per night, lab against ring rule as sent against trimmed by 2: awake minutes 31 / 86 / 34, wake-ups of
+     * 5 minutes or more 1 / 10 / 2, agreement beyond chance (kappa) 0.30 before and 0.39 after, the same on either half
+     * of the people. A watch on the wrist, not a ring on a finger: nights from a ring are the next check.
+     * Cole and Kripke's 1992 rule with Webster's 1982 rescoring reaches 0.48 on the same counts, but needs every
+     * minute's movement count, which the ring keeps and doesn't send yet.
+     */
+    const val AWAKE_TRIM_MIN = 2
+
+    /** Sleep this long without a break is settled sleep: the night starts at the first such stretch and ends with the last. */
+    const val SETTLED_MIN = 10
+
+    /** A wake-up this long counts against restfulness. The lab's nights above have one of these, the median night. */
+    const val LONG_WAKE_MIN = 5
+
+    /** [codes] (ring sleep codes per minute, -1 = none) with [AWAKE_TRIM_MIN] minutes at each end of every awake run turned to light sleep. */
+    fun trimAwake(codes: IntArray): IntArray {
+        val out = codes.copyOf()
+        var i = 0
+        while (i < codes.size) {
+            if (codes[i] != 0) { i++; continue }
+            var j = i
+            while (j < codes.size && codes[j] == 0) j++
+            for (k in i until j) if (k - i < AWAKE_TRIM_MIN || j - k <= AWAKE_TRIM_MIN) out[k] = TRIMMED_LIGHT
+            i = j
+        }
+        return out
+    }
+
+    /** From the start of the first to the end of the last sleep stretch of [SETTLED_MIN] minutes or more, or null without one. */
+    fun settled(stages: IntArray): Pair<Int, Int>? {
+        var first = -1; var last = -1
+        var i = 0
+        while (i < stages.size) {
+            if (stages[i] == AWAKE) { i++; continue }
+            var j = i
+            while (j < stages.size && stages[j] != AWAKE) j++
+            if (j - i >= SETTLED_MIN) { if (first < 0) first = i; last = j }
+            i = j
+        }
+        return if (first < 0) null else first to last
+    }
+
+    /** How many [longWakes] there were. */
+    fun longWakeUps(stages: IntArray): Int = longWakes(stages).size
+
+    /** Awake runs of [LONG_WAKE_MIN] minutes or more in [stages], merged like [wakeUps]: (first minute, end exclusive). */
+    fun longWakes(stages: IntArray): List<Pair<Int, Int>> {
+        val out = ArrayList<Pair<Int, Int>>()
+        var from = 0; var run = 0; var end = -1 // the current wake-up: where it began, its awake minutes, where it ended
+        fun close() { if (run >= LONG_WAKE_MIN) out += from to end }
+        for ((m, s) in stages.withIndex()) if (s == AWAKE) {
+            if (end < 0 || m - end >= WAKE_MERGE_MIN) { close(); from = m; run = 0 }
+            run++; end = m + 1
+        }
+        close()
+        return out
+    }
 
     /** Wake-ups closer than this (minutes of sleep between them) are one wake-up, as the hypnogram draws them. */
     const val WAKE_MERGE_MIN = 3

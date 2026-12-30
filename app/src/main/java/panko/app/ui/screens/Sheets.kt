@@ -40,8 +40,6 @@ import panko.app.ring.RingScanner
 import panko.app.ui.components.CardTitle
 import panko.app.ui.components.ContributorRow
 import panko.app.ui.components.Hairline
-import panko.app.ui.components.Overline
-import panko.app.ui.components.ScoreRing
 import panko.app.ui.components.SecondaryButton
 import panko.app.ui.components.PrimaryButton
 import panko.app.ui.components.SettingRow
@@ -59,60 +57,19 @@ internal fun PankoSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) 
     }
 }
 
-/** How Ready was worked out, contributor by contributor, and what it can't see. */
-@Composable
-fun ReadySheet(card: ReadyCard, onDismiss: () -> Unit, onWhy: (() -> Unit)? = null,
-               /** Ready tuned to how you feel ([panko.core.ReadinessTuning]), and going back to plain Ready. */
-               tuning: panko.core.ReadinessTuning.Tuning? = null, onResetTuning: (() -> Unit)? = null) {
-    val c = Panko.colors
-    PankoSheet(onDismiss) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val value = when (card) { is ReadyCard.Ready -> card.score.value; is ReadyCard.Calibrating -> card.score?.value; else -> null }
-            ScoreRing(value, c.ready, size = 84.dp, stroke = 8.dp) { Text(value?.toString() ?: "–", style = Panko.type.number, color = c.text) }
-            Spacer(Modifier.width(Space.l))
-            Column {
-                Text("Ready", style = Panko.type.headline, color = c.text)
-                Text(when (card) {
-                    is ReadyCard.Ready -> card.score.verdict
-                    is ReadyCard.Calibrating -> "Learning your baseline: ${card.nightsToGo} more ${if (card.nightsToGo == 1) "night" else "nights"}"
-                    is ReadyCard.Unavailable -> card.reason
-                }, style = Panko.type.label, color = c.textMuted)
-            }
-        }
-        val result = (card as? ReadyCard.Ready)?.result
-        if (result != null) {
-            Spacer(Modifier.height(Space.xl))
-            CardTitle("What went into it")
-            val tuned = tuning?.takeIf { it.changed }
-            fun weight(p: panko.core.Readiness.Part) = tuned?.weight(p) ?: p.weight
-            val total = result.contributors.sumOf { weight(it.part) }
-            for (k in result.contributors) {
-                Spacer(Modifier.height(Space.m))
-                ContributorRow(k.part.label, k.value, k.detail, c.ready, weightPct = (weight(k.part) / total * 100).roundToInt())
-            }
-            if (tuned != null) {
-                Spacer(Modifier.height(Space.m))
-                Text("Tuned to you: from ${tuned.answers} answers to \"How do you feel?\", Ready now matches you on " +
-                    "${(tuned.agreementAfter * 100).roundToInt()}% of those mornings (${(tuned.agreementBefore * 100).roundToInt()}% before)" +
-                    (if (tuned.bias != 0) ", and leans ${if (tuned.bias > 0) "+" else "−"}${kotlin.math.abs(tuned.bias)} points" else "") + ".",
-                    style = Panko.type.caption, color = c.textMuted)
-                if (onResetTuning != null) Text("Reset to plain Ready", style = Panko.type.label, color = c.primary,
-                    modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onResetTuning).padding(vertical = Space.xs))
-            }
-            if (onWhy != null) WhyLink(onWhy)
-        }
-        Spacer(Modifier.height(Space.xl))
-        Text("Ready compares this morning with your own normal: resting heart rate against your last 30 nights, last night's sleep, " +
-            "sleep owed this week, yesterday's activity and how regular your sleep is. It can't see heart-rate variability or skin " +
-            "temperature, which this ring doesn't measure, so treat it as a nudge, not a verdict.", style = Panko.type.caption, color = c.textMuted)
-    }
-}
-
 /** Choosing a ring: what's paired or connected first, then what's advertising nearby. */
 @Composable
-fun ScanSheet(state: RingScanner.State, onChoose: (RingScanner.Found) -> Unit, onEnterAddress: () -> Unit, onRetry: () -> Unit, onDismiss: () -> Unit) {
+fun ScanSheet(state: RingScanner.State, onChoose: (RingScanner.Found) -> Unit, onEnterAddress: () -> Unit, onRetry: () -> Unit, onDismiss: () -> Unit,
+              names: Map<String, String> = emptyMap()) {
+    PankoSheet(onDismiss) { ScanList(state, onChoose, onEnterAddress, onRetry, names) }
+}
+
+/** What [ScanSheet] shows, on its own so a snapshot can draw it. [names] are the names you gave your rings, by address. */
+@Composable
+internal fun ScanList(state: RingScanner.State, onChoose: (RingScanner.Found) -> Unit, onEnterAddress: () -> Unit, onRetry: () -> Unit,
+                      names: Map<String, String> = emptyMap()) {
     val c = Panko.colors
-    PankoSheet(onDismiss) {
+    run {
         Text("Choose your ring", style = Panko.type.headline, color = c.text)
         Spacer(Modifier.height(Space.s))
         if (state.scanning) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.primary, trackColor = c.surfaceRaised)
@@ -130,7 +87,11 @@ fun ScanSheet(state: RingScanner.State, onChoose: (RingScanner.Found) -> Unit, o
         rings.forEachIndexed { i, f ->
             if (i > 0) Hairline()
             val model = f.model
-            SettingRow(model?.label ?: f.name, "Connect", (if (model != null) "${f.name} · " else "") + "${f.detail} · ${f.address}",
+            // a ring you named leads with your name; what it advertises moves to the small print
+            val mine = panko.core.RingNames.of(names, f.address)
+            val title = mine ?: model?.label ?: f.name
+            val said = listOfNotNull(model?.label.takeIf { mine != null }, f.name.takeIf { it != title })
+            SettingRow(title, "Connect", (said + f.detail + f.address).joinToString(" · "),
                 icon = R.drawable.ic_trip_origin) { onChoose(f) }
         }
         if (others.isNotEmpty()) {
@@ -209,7 +170,7 @@ fun FindRingSheet(state: RingFinder.State, lastSeen: String?, sound: Boolean, on
 }
 
 
-/** Today's tags, from the + beside the navigation: tap a suggestion to add it, a tag to remove it. */
+/** Today's tags: tap a suggestion to add it, a tag to remove it. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun TagSheet(today: List<panko.app.data.Tag>, suggestions: List<String>, onAdd: (String) -> Unit, onRemove: (Long) -> Unit,
@@ -230,7 +191,7 @@ fun TagSheet(today: List<panko.app.data.Tag>, suggestions: List<String>, onAdd: 
             for (s in suggestions) TagChip(s, selected = false) { onAdd(s) }
             TagChip("Other…", selected = false, icon = panko.app.R.drawable.ic_add) { onCustom() }
         }
-        // the other thing the + is for: a reading from your own thermometer, cuff, scale or oximeter
+        // a reading from your own thermometer, cuff, scale or oximeter
         if (onReading != null) {
             Spacer(Modifier.height(Space.l))
             SecondaryButton("Add a reading from another device", Modifier.fillMaxWidth(), icon = panko.app.R.drawable.ic_thermostat, onClick = onReading)
@@ -239,41 +200,7 @@ fun TagSheet(today: List<panko.app.data.Tag>, suggestions: List<String>, onAdd: 
     }
 }
 
-/**
- * One row of a tab's "More" list: what it is, its status in a line, and the cards it opens in a sheet of its own.
- * The tab remembers which row is open by [title], so a score ring can open "What shaped the score" too.
- */
-class MoreItem(val title: String, val status: String?, val content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit)
-
-/**
- * What a tab keeps off its one screen, listed where you can see it: a row for each, with its status underneath.
- * Tapping a row opens [MoreSheet] on it.
- */
-@Composable
-fun MoreCard(title: String, items: List<MoreItem>, onTrends: (() -> Unit)? = null, onOpen: (String) -> Unit) {
-    if (items.isEmpty()) return
-    panko.app.ui.components.PankoCard(padding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.xl, vertical = Space.m)) {
-        CardTitle(title, Modifier.padding(top = Space.s, bottom = Space.xs))
-        items.forEachIndexed { i, item ->
-            if (i > 0) Hairline()
-            SettingRow(item.title, null, item.status) { onOpen(item.title) }
-        }
-        // Trends is a page of its own, not a sheet: the last row, when there is a way to open it
-        if (onTrends != null) {
-            Hairline()
-            SettingRow(TRENDS_TITLE, null, TRENDS_LINE, onClick = onTrends)
-        }
-    }
-}
-
-/** The sheet for the open row of a [MoreCard], if any. Each card carries its own title. */
-@Composable
-fun MoreSheet(items: List<MoreItem>, open: String?, onDismiss: () -> Unit) {
-    val item = items.firstOrNull { it.title == open } ?: return
-    DetailsSheet(null, onDismiss) { item.content(this) }
-}
-
-/** A sheet of cards over the page's background: what a row of a tab's "More" list, or of Gestures, opens. */
+/** A longer sheet that scrolls, over the page's own background. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailsSheet(title: String?, onDismiss: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
@@ -292,12 +219,13 @@ fun DetailsSheet(title: String?, onDismiss: () -> Unit, content: @Composable and
  * starts the update (the Firmware page shows it); Install later asks again tomorrow. Swiping it away counts as later.
  */
 @Composable
-fun FirmwareOfferSheet(to: String, from: String?, sizeKb: Int, notes: String?, onInstall: () -> Unit, onLater: () -> Unit) {
+fun FirmwareOfferSheet(to: String, from: String?, sizeKb: Int, notes: String?, onInstall: () -> Unit, onLater: () -> Unit,
+    colour: panko.core.RingCatalog.Colour = panko.core.RingCatalog.Colour.BLACK) {
     val c = Panko.colors
     PankoSheet(onLater) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(Space.s))
-            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(panko.app.R.drawable.ring_photo), null,
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(ringPicture(colour)), null,
                 Modifier.size(96.dp))
             Spacer(Modifier.height(Space.m))
             Text("Ring update found", style = Panko.type.headline, color = c.text)
@@ -323,13 +251,4 @@ fun FirmwareOfferSheet(to: String, from: String?, sizeKb: Int, notes: String?, o
         Spacer(Modifier.height(Space.s))
         SecondaryButton("Install later", Modifier.fillMaxWidth(), onClick = onLater)
     }
-}
-
-/** The way into "Why did this change?" ([ScoreWhySheet]) under a score's parts. */
-@Composable
-fun WhyLink(onClick: () -> Unit) {
-    Text("Why did this change?", style = Panko.type.label, color = Panko.colors.primary,
-        modifier = Modifier.fillMaxWidth().padding(top = Space.m)
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick).padding(vertical = Space.xs),
-        textAlign = TextAlign.Center)
 }

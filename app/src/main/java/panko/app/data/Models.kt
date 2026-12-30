@@ -49,6 +49,8 @@ data class TodayState(
     val advice: panko.core.DailyAdvice.Advice? = null,
     /** Ready tuned to how you feel, once learnt (shown in the Ready sheet with a reset); null before. */
     val tuning: panko.core.ReadinessTuning.Tuning? = null,
+    /** What the day has made of the ring ([panko.core.DayShape]). */
+    val shape: panko.core.DayShape.Shape,
 )
 
 /**
@@ -68,7 +70,8 @@ sealed class ReadyCard {
 }
 
 sealed class SleepCard {
-    data class Night(val score: Score, val asleepMin: Int, val onsetUtc: Long, val wakeUtc: Long, val stages: IntArray) : SleepCard()
+    data class Night(val score: Score, val asleepMin: Int, val onsetUtc: Long, val wakeUtc: Long, val stages: IntArray,
+                     val needMin: Int = 480) : SleepCard()
     data class None(val reason: String) : SleepCard()
 }
 
@@ -93,8 +96,9 @@ data class HeartCard(
     val latestUtc: Long?,
     val restingHr: Int?,
     val restingRange: UsualRange?,
-    /** Today's readings for the sparkline. */
-    val today: List<Pair<Long, Int>>,
+    /** The day's lowest and highest, the same as on Body: readings a moving hand made up don't count. */
+    val lowest: Int?,
+    val highest: Int?,
     val spo2: Int?,
     val spo2Utc: Long?,
 )
@@ -192,7 +196,29 @@ data class HeartState(
     val feel: FeelState? = null,
     /** The stretches of this day you marked as not worn. */
     val notWorn: List<NotWorn> = emptyList(),
+    /**
+     * Readings taken while the hand was moving that nothing stands by ([panko.core.HeartFilter.Cleaned.moving]): drawn
+     * on the day's chart marked as such, and in none of the figures above.
+     */
+    val moving: List<Pair<Long, Int>> = emptyList(),
+    /** Activities you started that touch this day, oldest first: drawn on the chart, in none of the figures above. */
+    val activities: List<HeartActivity> = emptyList(),
+    /** Lone readings far from the ones around them, left off the chart ([panko.core.HeartFilter.Reason.SPIKE]). */
+    val spikes: Int = 0,
+    /**
+     * Heart rates the phone worked out of the ring's periodic readings while the hand moved
+     * ([ReadingKind.HEART_RATE_MOVING], on trial): drawn on the chart, in none of the figures above.
+     */
+    val phoneMoving: List<Pair<Long, Int>> = emptyList(),
 )
+
+/**
+ * An activity on the day's heart chart: its heart rate was worked out on the phone from the ring's streamed signal
+ * ([panko.core.WorkoutHeart]), one value a minute here ([panko.core.Workout.perMinute]). [stream] is a recording with
+ * no start and stop of your own (the all-day test recording, continuous reading): drawn as a line without a band.
+ */
+data class HeartActivity(val label: String, val startUtc: Long, val endUtc: Long, val line: List<Pair<Long, Int>>,
+                         val average: Int?, val highest: Int?, val stream: Boolean = false)
 
 /**
  * The readings you typed in ([panko.core.ManualReading]) and what Panko learnt from them: the chip-to-body

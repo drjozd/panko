@@ -58,6 +58,10 @@ data class AppSettings(
     val user: UserSettings = UserSettings(),
     val ringName: String? = null,
     val ringAddress: String? = null,
+    /** Names you gave your rings, by address ([panko.core.RingNames]). */
+    val ringNames: Map<String, String> = emptyMap(),
+    /** The colour of each ring, by address: what you picked, or what its box number said when you chose it. */
+    val ringColours: Map<String, String> = emptyMap(),
     val demoRing: Boolean = false,
     val shortVideo: Boolean = false,
     val overnightMotion: Boolean = false,
@@ -70,7 +74,6 @@ data class AppSettings(
     val gestureIdleOffMin: Int = 15,
     val vibrateOnWake: Boolean = true,
     val broadcastGestures: Boolean = false,
-    val ringStyle: String = "CLASSIC",
     val knockOn: Boolean = false,
     val palmKnockToggle: Boolean = true,
     val knockToConfirm: Boolean = true,
@@ -115,11 +118,6 @@ data class AppSettings(
     val autoBroadcast: Boolean = false,
     /** Roll to adjust ([panko.core.RollDial]); off by default. */
     val rollDial: Boolean = false,
-    /** The flick detector fitted to your recorded moves ([panko.core.FlickTuner]); null until fitted. */
-    val flickFit: panko.core.FlickTuner.Fit? = null,
-    /** Spells ([panko.core.SpellEngine]): off by default; the spellbook (the defaults until you change it). */
-    val spellsOn: Boolean = false,
-    val spells: List<panko.core.SpellEngine.Spell> = panko.core.SpellEngine.defaults(),
     /** The automatic update check ([UpdateCheck]): on by default; the newer version it found, if any, and its page. */
     val updateCheck: Boolean = true,
     val updateLatest: String? = null,
@@ -129,6 +127,18 @@ data class AppSettings(
     val setupDone: Boolean = true,
 ) {
     val hasRing: Boolean get() = ringAddress != null || demoRing
+    /** The name you gave the chosen ring, if you gave it one. */
+    val ringNickname: String? get() = panko.core.RingNames.of(ringNames, ringAddress)
+    /** What to call the chosen ring: your name for it, else the name it advertised when you chose it. */
+    val ringLabel: String? get() = ringNickname ?: ringName
+    /**
+     * The colour to draw the chosen ring in: the one kept for its address, else the one its factory name says
+     * ("Anko43796298" is a silver ring), else black, the colour most of these rings are.
+     */
+    val ringColour: panko.core.RingCatalog.Colour get() =
+        panko.core.RingNames.of(ringColours, ringAddress)?.let { saved -> panko.core.RingCatalog.Colour.entries.firstOrNull { it.name == saved } }
+            ?: panko.core.RingCatalog.fromName(ringName)?.colour
+            ?: panko.core.RingCatalog.Colour.BLACK
 }
 
 /**
@@ -164,6 +174,21 @@ class Prefs(ctx: Context) : panko.app.ring.SessionPrefs, panko.app.ring.SensorPr
         get() = str("ringAddress"); set(v) = p.edit().putString("ringAddress", v).apply()
     override var ringName: String?
         get() = str("ringName"); set(v) = p.edit().putString("ringName", v).apply()
+    override var provenRing: String?
+        get() = str("provenRing"); set(v) { if (v != str("provenRing")) p.edit().putString("provenRing", v).apply() }
+    /** Names you gave your rings, by address; they stay when a ring is forgotten. */
+    var ringNames: Map<String, String>
+        get() = panko.core.RingNames.decode(str("ringNames"))
+        set(v) = p.edit().putString("ringNames", panko.core.RingNames.encode(v)).apply()
+    /** Calls the ring at [address] [name]; an empty name goes back to the ring's own. */
+    fun nameRing(address: String, name: String?) { ringNames = panko.core.RingNames.with(ringNames, address, name) }
+    /** The colour of each ring, by address; like the names, they stay when a ring is forgotten. */
+    var ringColours: Map<String, String>
+        get() = panko.core.RingNames.decode(str("ringColours"))
+        set(v) = p.edit().putString("ringColours", panko.core.RingNames.encode(v)).apply()
+    fun colourRing(address: String, colour: panko.core.RingCatalog.Colour) {
+        ringColours = panko.core.RingNames.with(ringColours, address, colour.name)
+    }
     /** User wants the service to keep the ring connected. */
     override var keepConnected: Boolean
         get() = bool("keepConnected", true); set(v) = p.edit().putBoolean("keepConnected", v).apply()
@@ -188,6 +213,8 @@ class Prefs(ctx: Context) : panko.app.ring.SessionPrefs, panko.app.ring.SensorPr
     override var heartRateProfile: HeartRateProfile
         get() = HeartRateProfile.byName(str("hrProfile")); set(v) = p.edit().putString("hrProfile", v.name).apply()
     override var batteryGuard: Boolean get() = bool("batteryGuard", true); set(v) = p.edit().putBoolean("batteryGuard", v).apply()
+    override var movingReadings: Boolean get() = bool("movingReadings", false); set(v) = p.edit().putBoolean("movingReadings", v).apply()
+    override var continuousHeart: Boolean get() = bool("continuousHeart", false); set(v) = p.edit().putBoolean("continuousHeart", v).apply()
     override var autoHrEnabled: Boolean get() = bool("autoHr", true); set(v) = p.edit().putBoolean("autoHr", v).apply()
     override var nightStartMin: Int get() = int("nightStart", 22 * 60); set(v) = p.edit().putInt("nightStart", v).apply()
     override var nightEndMin: Int get() = int("nightEnd", 8 * 60); set(v) = p.edit().putInt("nightEnd", v).apply()
@@ -235,7 +262,6 @@ class Prefs(ctx: Context) : panko.app.ring.SessionPrefs, panko.app.ring.SensorPr
         get() = TempCalibration.decode(p.getString("tempCalibration", null))
         set(v) = p.edit().putString("tempCalibration", v.encode()).apply()
     var theme: String get() = p.getString("theme", "SYSTEM") ?: "SYSTEM"; set(v) = p.edit().putString("theme", v).apply()
-    var ringStyle: String get() = p.getString("ringStyle", "CLASSIC") ?: "CLASSIC"; set(v) = p.edit().putString("ringStyle", v).apply()
     var broadcastGestures: Boolean get() = bool("broadcastGestures", false); set(v) = p.edit().putBoolean("broadcastGestures", v).apply()
     // context-aware gestures (calls, camera, automatic presets)
     var contextKnocks: Boolean get() = bool("contextKnocks", false); set(v) = p.edit().putBoolean("contextKnocks", v).apply()
@@ -264,15 +290,6 @@ class Prefs(ctx: Context) : panko.app.ring.SessionPrefs, panko.app.ring.SensorPr
     override var doubleKnockMs: Int get() = int("doubleKnockMs", 600); set(v) = p.edit().putInt("doubleKnockMs", v).apply()
     /** Roll to adjust: a knock at rest grabs a knob that turning the hand turns. Off by default. */
     override var rollDial: Boolean get() = bool("rollDial", false); set(v) = p.edit().putBoolean("rollDial", v).apply()
-    /** The flick detector fitted to your recorded moves ([panko.core.FlickTuner.Fit.encode]); null until fitted. */
-    var flickFit: String? get() = str("flickFit"); set(v) = p.edit().putString("flickFit", v).apply()
-    /** Spells: off by default (while on and gestures live, the ring streams 50 readings a second). */
-    override var spellsOn: Boolean get() = bool("spellsOn", false); set(v) = p.edit().putBoolean("spellsOn", v).apply()
-    var spells: List<panko.core.SpellEngine.Spell>
-        get() = panko.core.SpellEngine.decode(str("spells")) ?: panko.core.SpellEngine.defaults()
-        set(v) = p.edit().putString("spells", panko.core.SpellEngine.encode(v)).apply()
-    override fun spellBook(): List<panko.core.SpellEngine.Spell> = spells
-    override fun flickFitNow(): panko.core.FlickTuner.Fit? = panko.core.FlickTuner.Fit.decode(flickFit)
     override fun dialActions(): Pair<String, String>? = panko.app.ring.RollKnob.targets(panko.app.ring.GesturePresets.current(this))
     // screen time around sleep
     var screenTime: Boolean get() = bool("screenTime", false); set(v) = p.edit().putBoolean("screenTime", v).apply()
@@ -329,6 +346,7 @@ class Prefs(ctx: Context) : panko.app.ring.SessionPrefs, panko.app.ring.SensorPr
     /** UTC seconds up to which minute history is complete (end of the last finished day-0 pass). */
     override var historyCompleteUtc: Long get() = s.getLong("historyCompleteUtc", 0); set(v) { s.edit().putLong("historyCompleteUtc", v).commit() }
     override var chargeState: String? get() = s.getString("chargeState", null); set(v) { s.edit().putString("chargeState", v).apply() }
+    override var linkDrops: String? get() = s.getString("linkDrops", null); set(v) { s.edit().putString("linkDrops", v).apply() }
     override var syncLedger: String? get() = s.getString("syncLedger", null); set(v) { s.edit().putString("syncLedger", v).commit() }
     override var lastHistoryUtc: Long get() = s.getLong("lastHistoryUtc", 0); set(v) = s.edit().putLong("lastHistoryUtc", v).apply()
     override var lastSyncUtc: Long get() = s.getLong("lastSyncUtc", 0); set(v) = s.edit().putLong("lastSyncUtc", v).apply()
@@ -369,11 +387,11 @@ class Prefs(ctx: Context) : panko.app.ring.SessionPrefs, panko.app.ring.SensorPr
         bankUntilDay = bankUntilDay, readinessTuning = readinessTuning, tuneResetUtc = tuneResetUtc)
 
     fun snapshot() = AppSettings(
-        user = settings(), ringName = ringName, ringAddress = ringAddress, demoRing = demoRing, shortVideo = shortVideo,
+        user = settings(), ringName = ringName, ringAddress = ringAddress, ringNames = ringNames, ringColours = ringColours, demoRing = demoRing, shortVideo = shortVideo,
         overnightMotion = overnightMotion, gesturesOn = gesturesOn, calibrated = isCalibrated,
         gestureActions = PoseEngine.Command.values().associateWith { action(it) }, streamRate = streamRate, enterPct = enterPct,
         settleMs = settleMs, gestureIdleOffMin = gestureIdleOffMin, vibrateOnWake = vibrateOnWake, broadcastGestures = broadcastGestures,
-        ringStyle = ringStyle, theme = theme, knockOn = knockOn, doubleKnockOn = doubleKnockOn, palmKnockToggle = palmKnockToggle, knockToConfirm = knockToConfirm, remoteOn = remoteOn, autoTvPreset = autoTvPreset,
+        theme = theme, knockOn = knockOn, doubleKnockOn = doubleKnockOn, palmKnockToggle = palmKnockToggle, knockToConfirm = knockToConfirm, remoteOn = remoteOn, autoTvPreset = autoTvPreset,
         preset = panko.app.ring.GesturePresets.current(this), hasSavedActions = savedActions != null,
         healthConnect = healthConnect, healthConnectStatus = healthConnectStatus,
         contextKnocks = contextKnocks, declineCalls = declineCalls, presetRulesOn = presetRulesOn, presetRules = presetRules,
@@ -383,8 +401,6 @@ class Prefs(ctx: Context) : panko.app.ring.SessionPrefs, panko.app.ring.SensorPr
         screenTime = screenTime, screenNudge = screenNudge, windDownNudge = windDownNudge,
         autoPauseMedia = autoPauseMedia, autoRemotePause = autoRemotePause, autoDnd = autoDnd, autoBroadcast = autoBroadcast,
         rollDial = rollDial,
-        flickFit = panko.core.FlickTuner.Fit.decode(flickFit),
-        spellsOn = spellsOn, spells = spells,
         updateCheck = updateCheck, updateLatest = updateLatest, updateUrl = updateUrl,
         introSeen = introSeen, setupDone = setupDone,
     )

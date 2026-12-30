@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.unit.dp
 import app.cash.paparazzi.DeviceConfig
@@ -16,6 +17,10 @@ import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
 import panko.app.ui.PankoScaffold
 import panko.app.ui.Tab
+import panko.app.ui.components.LoopPart
+import panko.core.DayShape
+import panko.core.SleepScorer
+import panko.app.ui.components.drawRing
 import panko.app.ui.screens.ActivityActions
 import panko.app.ui.screens.ActivityScreen
 import panko.app.ui.screens.CalibrationScreen
@@ -34,6 +39,8 @@ import panko.app.ui.screens.SleepScreen
 import panko.app.ui.screens.TodayActions
 import panko.app.ui.screens.TodayScreen
 import panko.app.ui.theme.PankoTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import panko.app.ui.components.LocalStill
 import panko.app.data.Db
 import panko.app.ring.LiveRing
 import panko.app.ui.screens.DeveloperActions
@@ -70,24 +77,10 @@ class ScreensTest(private val variant: String) {
     private val insights = f.insights()
 
     private fun shot(name: String, tab: Tab, nav: Boolean = true, content: @Composable () -> Unit) =
-        paparazzi.snapshot(name) { PankoTheme(dark = dark) { PankoScaffold(tab, showNav = nav, onTab = {}, onAdd = if (name != "today-first-run") ({}) else null) { content() } } }
+        paparazzi.snapshot(name) { PankoTheme(dark = dark) { CompositionLocalProvider(LocalStill provides true) { PankoScaffold(tab, showNav = nav, onTab = {}) { content() } } } }
 
     @Test fun today() = shot("today", Tab.TODAY) {
         TodayScreen(insights.todayState(null, null, null), f.live, f.evening, f.zone, TodayActions(), userName = "Sam")
-    }
-
-    @Test fun ringStyles() = shot("ring-styles", Tab.TODAY, nav = false) {
-        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)) {
-            for (st in panko.app.ui.components.RingStyle.values()) {
-                androidx.compose.material3.Text(st.label, style = panko.app.ui.theme.Panko.type.title, color = panko.app.ui.theme.Panko.colors.text)
-                androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceEvenly) {
-                    val c = panko.app.ui.theme.Panko.colors
-                    for ((v, col) in listOf(83 to c.ready, 85 to c.sleep, 74 to c.accent)) panko.app.ui.components.ScoreRing(v, col, 88.dp, 8.dp, style = st) {
-                        androidx.compose.material3.Text("$v", style = panko.app.ui.theme.Panko.type.number, color = c.text)
-                    }
-                }
-            }
-        }
     }
 
     @Test fun dialWeight() = shot("dial-weight", Tab.TODAY, nav = false) {
@@ -127,7 +120,25 @@ class ScreensTest(private val variant: String) {
             batteryGuard = true, HeartActions(), nowUtc = f.evening)
     }
 
-    /** Body › More about this day › Your readings: what the readings taught, then the readings. */
+    /** The day's heart chart with every kind of reading on it: an activity, readings taken while moving, a lone jump left out. */
+    @Test fun heartKinds() = shot("heart-kinds", Tab.BODY) {
+        val h = f.insights(saved = listOf(f.walk)).heartState(f.today, 76, false)
+        val t = h.dayStartUtc
+        HeartScreen(h.copy(moving = listOf(8 * 3600 + 900 to 112, 8 * 3600 + 1140 to 151, 12 * 3600 + 1500 to 104, 12 * 3600 + 1800 to 139, 15 * 3600 + 600 to 118)
+            .map { t + it.first to it.second }, spikes = 1), f.live.copy(firmware = "000A002BV225"), f.today, f.zone, batteryGuard = true, HeartActions(), nowUtc = f.evening)
+    }
+
+    /** The same chart with the two trials on it: continuous reading through the late morning, and moving readings the phone worked out. */
+    @Test fun heartStreams() = shot("heart-streams", Tab.BODY) {
+        val h = f.insights(saved = f.continuous + f.walk).heartState(f.today, 76, false)
+        val t = h.dayStartUtc
+        // the ring's own minute readings are off while it streams
+        HeartScreen(h.copy(minutes = h.minutes.filter { it.first !in t + 10 * 3600 until t + 12 * 3600 }, moving = listOf(15 * 3600 + 600 to 148).map { t + it.first to it.second },
+            phoneMoving = listOf(8 * 3600 + 900 to 104, 13 * 3600 + 300 to 98, 15 * 3600 + 600 to 109, 16 * 3600 + 2400 to 112).map { t + it.first to it.second }),
+            f.live.copy(firmware = "000A002BV225"), f.today, f.zone, batteryGuard = true, HeartActions(), nowUtc = f.evening)
+    }
+
+    /** Body › Details › Your readings: what the readings taught, then the readings. */
     @Test fun yourReadings() = shot("your-readings", Tab.BODY, nav = false) {
         val h = f.insights(typedIn = f.typedIn).heartState(f.today, 76, false)
         androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp)) {
@@ -148,7 +159,7 @@ class ScreensTest(private val variant: String) {
         }
     }
 
-    /** Cards that open from "More about this day" on Body and Activity, from the synthetic month. */
+    /** Cards further down Body and Activity, from the synthetic month. */
     @Test fun bodyDetails() = shot("body-details", Tab.BODY, nav = false) {
         val h = insights.heartState(f.today, 76, false)
         androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
@@ -190,21 +201,6 @@ class ScreensTest(private val variant: String) {
         ActivityScreen(insights.activityState(f.today, null, null, null), f.today, f.zone, nudgesOn = true, 480 to 1320, ActivityActions())
     }
 
-    /** The rows that replaced Details: what each tab keeps off its one screen, with a status line for each. */
-    @Test fun moreSleepActivity() = shot("more-sleep-activity", Tab.SLEEP, nav = false) {
-        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
-            panko.app.ui.screens.MoreCard("More about this night", panko.app.ui.screens.moreAboutNight(insights.sleepState(f.today), f.today, f.zone), onTrends = {}) {}
-            panko.app.ui.screens.MoreCard("More about this day", panko.app.ui.screens.moreAboutDay(insights.activityState(f.today, null, null, null), f.zone, 480 to 1320, true)) {}
-        }
-    }
-
-    @Test fun moreBody() = shot("more-body", Tab.BODY, nav = false) {
-        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp)) {
-            panko.app.ui.screens.MoreCard("More about this day",
-                panko.app.ui.screens.moreAboutBody(f.insights(typedIn = f.typedIn).heartState(f.today, 76, false), f.zone, f.evening, HeartActions()) {}) {}
-        }
-    }
-
     @Test fun gestures() = shot("gestures", Tab.GESTURES) { GesturesScreen(f.app, f.live, false, GestureActions(), list(), asTab = true) }
 
     @Test fun gesturesFirstRun() = shot("gestures-first-run", Tab.GESTURES) {
@@ -212,6 +208,30 @@ class ScreensTest(private val variant: String) {
     }
 
     @Test fun ring() = shot("ring", Tab.TODAY, nav = false) { RingScreen(f.app, f.live, f.evening, true, RingActions(), list(), battery = insights.heartState(f.today, 76, false).battery) }
+
+    @Test fun ringNamed() = shot("ring-named", Tab.TODAY, nav = false) {
+        RingScreen(f.app.copy(ringNames = mapOf(f.app.ringAddress!! to "Everyday")), f.live, f.evening, true, RingActions(), list(), battery = insights.heartState(f.today, 76, false).battery)
+    }
+
+    /** The list of rings nearby with two of them named, as a page (a bottom sheet doesn't render in a snapshot). */
+    @Test fun ringSilver() = shot("ring-silver", Tab.TODAY, nav = false) {
+        RingScreen(f.app.copy(ringColours = mapOf(f.app.ringAddress!! to "SILVER")), f.live, f.evening, true, RingActions(), list(), battery = insights.heartState(f.today, 76, false).battery)
+    }
+
+    @Test fun ringRoseGold() = shot("ring-rose-gold", Tab.TODAY, nav = false) {
+        RingScreen(f.app.copy(ringColours = mapOf(f.app.ringAddress!! to "ROSE_GOLD")), f.live, f.evening, true, RingActions(), list(), battery = insights.heartState(f.today, 76, false).battery)
+    }
+
+    @Test fun scanNamedRings() = shot("scan-named-rings", Tab.TODAY, nav = false) {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(panko.app.ui.theme.Panko.colors.surface).padding(16.dp)) {
+            panko.app.ui.screens.ScanList(panko.app.ring.RingScanner.State(scanning = false, seenTotal = 3, found = listOf(
+                panko.app.ring.RingScanner.Found("02:00:00:AB:CD:EF", "Panko Ring", "right here · -44 dBm", true),
+                panko.app.ring.RingScanner.Found("02:00:00:12:34:56", "Panko Ring", "nearby · -72 dBm", true),
+                panko.app.ring.RingScanner.Found("02:00:00:00:00:07", "Anko43721207", "close · -60 dBm", true))),
+                onChoose = {}, onEnterAddress = {}, onRetry = {},
+                names = mapOf("02:00:00:AB:CD:EF" to "Everyday", "02:00:00:12:34:56" to "Spare"))
+        }
+    }
 
     @Test fun ringNoRing() = shot("ring-none", Tab.TODAY, nav = false) {
         RingScreen(f.app.copy(ringName = null, ringAddress = null, user = f.settings.copy(age = null, heightCm = null, weightKg = null)),
@@ -264,5 +284,36 @@ class ScreensTest(private val variant: String) {
             Db.Packet(t - 5000, "rx", "16a0a8f3e96a0000404040404040404040404040"),
             Db.Packet(t - 6000, "tx", "1601000000000000000000000000000000000000"),
         ), listOf(t to "Sync finished — d0: 38 step, 0 sleep, 412 HR", t - 60_000 to "Automatic heart rate every 5 min (Detailed)"), DeveloperActions(), list())
+    }
+
+    /** The ring with its water moving: at rest, under a finger, and just after midnight with next to nothing in it. */
+    @Test fun ringMoving() {
+        if (scrollTo != 0) return
+        val m = panko.app.ui.screens.ringOf(insights.todayState(null, null, null))
+        fun frame(name: String, m: panko.app.ui.components.DayRingModel, touch: LoopPart?) = shot(name, Tab.TODAY) {
+            val ink = panko.app.ui.components.RingInk(m, panko.app.ui.theme.Panko.colors); val type = panko.app.ui.theme.Panko.type
+            val tm = androidx.compose.ui.text.rememberTextMeasurer()
+            val water = panko.app.ui.components.RingWater()
+            m.body.copyInto(water.target)
+            repeat(500) { water.advance(1f / 100) }
+            water.finger = touch?.let { it to 0.4f }
+            repeat(40) { water.advance(1f / 100) }
+            androidx.compose.foundation.Canvas(androidx.compose.ui.Modifier.fillMaxSize()) {
+                drawRing(ink, type, tm, center.copy(y = size.height * 0.4f), size.width / panko.app.ui.components.RING_WIDTH, water, true, touch)
+            }
+        }
+        frame("ring-rest", m, null)
+        frame("ring-touched", m, LoopPart.HEART)
+        // the same rules on a day that went right, one that went wrong, and one the ring missed the night of
+        fun day(name: String, sleep: FloatArray, bpm: Double?, steps: Int, hourly: IntArray, hour: Float) {
+            fun part(v: String) = panko.app.ui.components.RingPart(v, v, "", "")
+            val (heart, delta) = if (bpm == null) DayShape.none to null else DayShape.heart(List(48) { bpm + it % 3 }, List(9) { List(48) { 61.0 } })
+            frame(name, panko.app.ui.components.DayRingModel(part(""), part(delta?.toString() ?: "–"), part("$steps"),
+                DayShape.Shape(sleep, heart, DayShape.steps(steps, 10_000, hourly, hour), delta), "–", "Ready", ""), null)
+        }
+        val up = setOf(60, 150, 210)
+        day("ring-good", DayShape.sleep(485, 480, IntArray(485) { SleepScorer.LIGHT }), 58.0, 10_400, IntArray(24) { if (it in 6..22) 600 else 0 }, 24f)
+        day("ring-bad", DayShape.sleep(200, 480, IntArray(240) { m -> if (up.any { m in it..it + 12 }) SleepScorer.AWAKE else SleepScorer.LIGHT }), 71.0, 1_450, IntArray(24) { if (it == 17) 1_000 else 20 }, 24f)
+        day("ring-no-night", DayShape.none, null, 4_100, IntArray(24) { if (it in 7..13) 550 else 0 }, 14f)
     }
 }

@@ -41,7 +41,7 @@ import panko.app.ui.components.CardTitle
 import panko.app.ui.components.PageHeader
 import panko.app.ui.components.PankoCard
 import panko.app.ui.components.PrimaryButton
-import panko.app.ui.components.ScoreRing
+import panko.app.ui.components.ProgressRing
 import panko.app.ui.components.SecondaryButton
 import panko.app.ui.components.Space
 import panko.app.ui.theme.Panko
@@ -72,7 +72,7 @@ fun FirmwareScreen(u: FirmwareUpdate, actions: FirmwareActions) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.height(Space.s))
                 val pct = (u.progress * 100).toInt()
-                ScoreRing(if (u.phase == Phase.DONE) 100 else pct, tint, 196.dp, 14.dp) {
+                ProgressRing(if (u.phase == Phase.DONE) 100 else pct, tint, 196.dp, 14.dp) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(if (u.phase == Phase.DONE) "✓" else "$pct%", style = Panko.type.display, color = c.text)
                         Text(phaseWord(u.phase), style = Panko.type.label, color = c.textMuted)

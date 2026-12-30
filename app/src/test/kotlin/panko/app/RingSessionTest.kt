@@ -109,14 +109,20 @@ class RingSessionTest {
         /** The next drop reports a failure no retry can fix (not a ring). */
         var failPermanently = false
         override var failedPermanently = false
+        /** The permanent failure is the ring service missing from discovery. */
+        var missingService = false
+        override var serviceMissing = false
         var connects = 0
+        /** Every fast-link request, in order. */
+        val fastAsks = mutableListOf<Boolean>()
+        override fun fastLink(on: Boolean) { fastAsks += on }
         /** The ring stops answering (but the link stays up). */
         var mute = false
         val sent = mutableListOf<ByteArray>()
 
         override fun connect(address: String, autoConnect: Boolean) {
             connects++
-            failedPermanently = false
+            failedPermanently = false; serviceMissing = false
             this.address = address
             state = RingTransport.State.CONNECTING; l.onState(state, "connecting")
             w.at(200) {
@@ -139,7 +145,7 @@ class RingSessionTest {
         fun deliver(p: ByteArray) = l.onPacket(p)
 
         fun dropLink() {
-            inRange = false; failedPermanently = failPermanently
+            inRange = false; failedPermanently = failPermanently; serviceMissing = failPermanently && missingService
             state = RingTransport.State.DISCONNECTED; l.onState(state, if (failPermanently) "Not a ring" else "lost")
         }
     }
@@ -147,6 +153,8 @@ class RingSessionTest {
     private class MemoryPrefs : SessionPrefs {
         override var ringAddress: String? = "02:00:00:AB:CD:EF"
         override var ringName: String? = "Anko"
+        override var provenRing: String? = null
+        override var linkDrops: String? = null
         override var keepConnected = true
         override val demoRing = false
         override val ageOrDefault = 36
@@ -157,12 +165,17 @@ class RingSessionTest {
         override val autoHrEnabled = true
         override var heartRateProfile = HeartRateProfile.CONTINUOUS
         override val batteryGuard = true
+        override var continuousHeart = false
+        override var movingReadings = false
         override val nightStartMin = 22 * 60
         override val nightEndMin = 8 * 60
         override var nudgesOn = false
         override val shortVideo = false
         override var historyCompleteUtc = 0L
+        /** The disk is "full": writing the sync ledger fails. */
+        var failLedger = false
         override var syncLedger: String? = null
+            set(v) { if (failLedger) throw IllegalStateException("disk full"); field = v }
         override var chargeState: String? = null
         override var lastSyncUtc = 0L
         override var lastHistoryUtc = 0L
@@ -184,9 +197,16 @@ class RingSessionTest {
         val packets = mutableListOf<Pair<Long, String>>()
         override fun raw(dir: String, hex: String, tMs: Long) { if (dir == "rx" && hex.startsWith("a1")) packets += tMs to hex }
         override fun putMinutes(kind: MinuteKind, values: List<Pair<Long, Int>>) { minutes.getOrPut(kind) { HashMap() }.putAll(values) }
-        override fun putReading(kind: ReadingKind, tUtc: Long, v1: Int, v2: Int?, v3: Int?, note: String?) { readingsList += Reading(tUtc, kind.key, v1, v2, v3, note) }
+        /** The disk is "full": saving a spot reading fails. */
+        var failSpotReadings = false
+        override fun putReading(kind: ReadingKind, tUtc: Long, v1: Int, v2: Int?, v3: Int?, note: String?) {
+            if (failSpotReadings && kind == ReadingKind.HEART_RATE_SPOT) throw IllegalStateException("disk full")
+            readingsList += Reading(tUtc, kind.key, v1, v2, v3, note)
+        }
         override fun putDaily(day: LocalDate, tUtc: Long, totals: DailyTotals) { daily[day] = totals }
         override fun prune(keepDays: Int) {}
+        val workouts = mutableListOf<panko.core.Workout.Record>()
+        override fun putWorkout(w: panko.core.Workout.Record) { workouts += w }
         override fun minutes(kind: MinuteKind, fromUtc: Long, toUtc: Long) = minutes[kind].orEmpty().filterKeys { it in fromUtc until toUtc }
         override fun readings(kind: ReadingKind, fromUtc: Long, toUtc: Long, limit: Int) =
             readingsList.filter { it.kind == kind.key && it.utc in fromUtc until toUtc }.sortedByDescending { it.utc }.take(limit)
@@ -270,6 +290,109 @@ class RingSessionTest {
         assertTrue("ends on its own clock", summary.contains(" over 5") || summary.contains(" over 6"))
         assertTrue(summary, Regex("""\d{3,} frames in \d+ packets, [5-7] readings""").containsMatchIn(summary) && summary.contains("at least 0 broken batches"))
         assertTrue("arrival times in milliseconds", w.store.packets.any { it.first % 1000 != 0L })
+    }
+
+    /** A workout keeps the raw pulse coming for as long as it runs, survives a dropped link, and is saved when stopped. */
+    @Test fun workoutRunsUntilStoppedAndSurvivesADroppedLink() {
+        val w = World()
+        w.sim.firmwareVersion = 124
+        w.session.sensors = object : panko.app.ring.SensorHooks {
+            override var pulse = false
+            private var sent = false
+            override fun update() { if (pulse != sent) { w.session.txWhenQuiet(panko.core.Commands.sensorStream(false, pulse)); sent = pulse } }
+            override fun onDisconnected() { pulse = false; sent = false }
+        }
+        w.begin(); w.runFor(5 * 60_000)
+        fun sentHex(): List<String> = w.transport!!.sent.map { panko.core.Bytes.hex(it) }
+        val before = sentHex().size
+        w.session.startWorkout(panko.core.Workout.Kind.WALK); w.runFor(3 * 60_000)
+        var live = w.session.live.value.workout
+        assertTrue("running and recording: $live", live != null && live.running && live.recording)
+        assertTrue("pulse bit on", sentHex().drop(before).any { it.startsWith("5002") })
+        // the pulse recorder's 30-minute cap and its own stop do not apply: three minutes in, readings still follow each other
+        assertTrue(sentHex().drop(before).count { it.startsWith("14b4") } >= 5)
+        w.session.recordPulse(); w.runFor(1000)
+        assertTrue("the pulse recorder cannot stop a workout", w.session.live.value.workout?.running == true)
+
+        w.transport!!.dropLink(); w.runFor(30_000)
+        live = w.session.live.value.workout
+        assertTrue("a dropped link pauses it: $live", live != null && live.running && !live.recording)
+        assertTrue(w.store.workouts.isEmpty())
+        w.transport!!.inRange = true; w.runFor(15 * 60_000)
+        live = w.session.live.value.workout
+        assertTrue("and it picks up when the ring is back: $live", live != null && live.running && live.recording)
+
+        w.session.stopWorkout(); w.runFor(2000)
+        live = w.session.live.value.workout
+        assertTrue("stopped: $live", live != null && !live.running)
+        assertEquals(1, w.store.workouts.size)
+        val rec = w.store.workouts.single()
+        assertEquals(panko.core.Workout.Kind.WALK, rec.kind)
+        assertTrue("about 18 minutes: ${rec.seconds}", rec.seconds in 17 * 60..20 * 60)
+        assertTrue("the ring's own figure on a moving hand is not saved as a spot reading",
+            w.store.readingsList.none { it.kind == panko.app.data.ReadingKind.HEART_RATE_SPOT.key && it.utc >= rec.startUtc })
+        assertTrue("the schedule is back on", sentHex().last { it.startsWith("19") }.substring(10, 12) == "01")
+    }
+
+    /** Raw frames arriving with no reading of the phone's own are one of the ring's periodic readings: heard, and logged when they stop. */
+    @Test fun aPeriodicReadingIsHeard() {
+        val w = World()
+        w.sim.firmwareVersion = 124
+        var asked = 0
+        w.session.sensors = object : panko.app.ring.SensorHooks {
+            override var pulse = false
+                set(v) { if (v && !field) asked++; field = v }
+            override var pulseListen = false
+        }
+        w.prefs.movingReadings = true
+        w.begin(); w.runFor(5 * 60_000)
+        assertTrue("the pulse bit is left on between readings", w.session.sensors.pulseListen)
+        val frame = ByteArray(20).also { it[0] = 0xa1.toByte(); it[1] = 2 }
+        for (i in 0 until 240) w.at(i * 83L) { w.transport!!.deliver(frame) } // twenty seconds of frames
+        w.runFor(10_000)
+        assertEquals("movement is asked for beside it", 1, asked)
+        assertTrue(w.session.sensors.pulse)
+        w.runFor(30_000)
+        assertTrue("and switched off when the frames stop", !w.session.sensors.pulse)
+        val line = w.store.logs.single { it.startsWith("Periodic reading heard") }
+        assertTrue(line, line.contains("hand still, the ring's own stands"))
+        assertTrue(w.store.readingsList.none { it.kind == panko.app.data.ReadingKind.HEART_RATE_MOVING.key })
+    }
+
+    /** Continuous reading starts itself by day, keeps no raw frames, gives way to a workout started by hand, and stays off at night. */
+    @Test fun continuousReadingRunsByDayWithoutRawFrames() {
+        fun world(startUtc: Long) = World(startUtc).also { w ->
+            w.sim.firmwareVersion = 124
+            w.session.sensors = object : panko.app.ring.SensorHooks {
+                override var pulse = false
+                private var sent = false
+                override fun update() { if (pulse != sent) { w.session.txWhenQuiet(panko.core.Commands.sensorStream(false, pulse)); sent = pulse } }
+                override fun onDisconnected() { pulse = false; sent = false }
+            }
+            w.prefs.continuousHeart = true
+            w.begin()
+        }
+        val w = world(start); w.runFor(5 * 60_000)
+        var live = w.session.live.value.workout
+        assertTrue("started by itself: $live", live != null && live.running && live.recording && live.kind == panko.core.Workout.Kind.CONTINUOUS)
+        assertTrue("no raw pulse frames kept", w.store.packets.none { it.second.contains("a1") && it.second.length > 20 && it.second.startsWith("a1") })
+
+        w.session.startWorkout(panko.core.Workout.Kind.WALK); w.runFor(60_000)
+        live = w.session.live.value.workout
+        assertTrue("a workout takes over: $live", live != null && live.running && live.recording && live.kind == panko.core.Workout.Kind.WALK)
+        w.session.stopWorkout(); w.runFor(3 * 60_000)
+        live = w.session.live.value.workout
+        assertTrue("and continuous reading comes back after it: $live", live != null && live.running && live.kind == panko.core.Workout.Kind.CONTINUOUS)
+        assertEquals(listOf(panko.core.Workout.Kind.WALK), w.store.workouts.map { it.kind }.filter { it != panko.core.Workout.Kind.CONTINUOUS })
+
+        w.runFor(40 * 60_000)
+        assertTrue("stopped and started again each half hour: ${w.store.logs.filter { it.startsWith("Workout (Continuous)") }}",
+            w.store.logs.count { it.startsWith("Workout (Continuous) ended") } >= 2)
+        w.prefs.continuousHeart = false; w.runFor(60_000)
+        assertTrue("off when switched off", w.session.live.value.workout?.running != true)
+
+        val night = world(start + 14 * 3600); night.runFor(10 * 60_000) // 23:00
+        assertTrue("not at night: ${night.session.live.value.workout}", night.session.live.value.workout == null)
     }
 
     /** In the case: charging, one notification at 100%, then "charged" once the flag drops, until it's worn again. */
@@ -422,6 +545,119 @@ class RingSessionTest {
         assertTrue(w.session.live.value.connected)
     }
 
+    // ---- failures must not leave the session stuck (stability pass, 26 Dec 2026) --------------
+
+    /** A pass whose bookkeeping fails still ends: left "syncing", the session ran the fast tick and held the phone awake. */
+    @Test fun aSyncWhoseBookkeepingFailsStillEnds() {
+        val w = World()
+        w.prefs.failLedger = true
+        w.begin(); w.runFor(3 * 60_000)
+        assertFalse("the pass is closed", w.session.live.value.syncing)
+        assertFalse("nothing left holding the phone awake", w.session.busy)
+        assertTrue("the failure is in the event log", w.store.logs.any { it.startsWith("Error in sync bookkeeping") })
+        // and the session carries on: keep-alives go out, and the next pass runs once the disk is fine again
+        val sentBefore = w.transport!!.sent.size
+        w.runFor(60_000)
+        assertTrue(w.transport!!.sent.size > sentBefore)
+        w.prefs.failLedger = false
+        w.runFor(40 * 60_000)
+        assertTrue(w.prefs.historyCompleteUtc > 0)
+    }
+
+    /** A repeating failure is written once a minute, not on every tick. */
+    @Test fun aRepeatingFailureDoesNotFloodTheEventLog() {
+        val w = World()
+        w.prefs.failLedger = true
+        w.begin(); w.runFor(3 * 60 * 60_000L) // three hours of passes, each failing the same way
+        val errors = w.store.logs.count { it.startsWith("Error in sync bookkeeping") }
+        assertTrue("one line per failed pass at most, got $errors", errors in 1..12)
+    }
+
+    /** A spot reading that can't be saved still finishes on screen, and the ring is free for the next one. */
+    @Test fun aSpotCheckThatCannotBeSavedStillFinishes() {
+        val w = World()
+        w.begin(); w.runFor(60_000)
+        w.store.failSpotReadings = true
+        w.session.measure(SessionScheduler.Spot.HEART_RATE); w.runFor(2 * 60_000)
+        val spot = w.session.live.value.spot
+        assertNotNull(spot); assertFalse("not left measuring", spot!!.running)
+        assertFalse(w.session.busy)
+        assertTrue(w.store.logs.any { it.startsWith("Error in saving the reading") })
+        w.store.failSpotReadings = false
+        w.session.measure(SessionScheduler.Spot.HEART_RATE); w.runFor(2 * 60_000)
+        assertTrue(w.store.readings(ReadingKind.HEART_RATE_SPOT, 0, Long.MAX_VALUE).isNotEmpty())
+    }
+
+    private fun passSeconds(w: World, run: () -> Unit): Double {
+        val t0 = w.elapsed; run()
+        var t = 0L
+        while (t < 120_000 && (w.session.live.value.syncing || t < 500)) { w.runFor(100); t += 100 }
+        return (w.elapsed - t0) / 1000.0
+    }
+
+    /**
+     * The target: a sync should take 5 to 10 seconds, not more. Panko firmware's closing block saves the
+     * 2 seconds of waiting per day that stock firmware needs: over a week, 14 seconds for the same data.
+     */
+    @Test fun pankoFirmwareSyncsWithoutTheWaitAfterEachDay() {
+        fun weekAndToday(firmware: Int): Pair<Double, Double> {
+            val w = World()
+            w.prefs.heartRateProfile = HeartRateProfile.SAVER
+            w.sim.firmwareVersion = firmware
+            w.begin(); w.runFor(5 * 60_000)
+            val week = passSeconds(w) { w.session.syncNow(6) }
+            val today = passSeconds(w) { w.session.syncNow(1) }
+            assertTrue(stepsOn(w, LocalDate.of(2026, 10, 27)) > 0)
+            return week to today
+        }
+        val (stockWeek, stockToday) = weekAndToday(116)
+        val (pankoWeek, pankoToday) = weekAndToday(223)
+        assertTrue("week: stock $stockWeek s, Panko $pankoWeek s", stockWeek - pankoWeek >= 12.0)
+        assertTrue("today: stock $stockToday s, Panko $pankoToday s", stockToday - pankoToday >= 1.5)
+        assertTrue("the whole week in $pankoWeek s", pankoWeek < 15.0)
+    }
+
+    /** Opening the app fetches what's new, but not again and again. */
+    @Test fun openingTheAppSyncsUnlessAPassJustRan() {
+        val w = World()
+        w.begin(); w.runFor(3 * 60_000)
+        val afterConnect = w.store.syncs().size
+        w.session.syncOnOpen(); w.runFor(30_000)
+        assertEquals("a pass ran three minutes ago: nothing new is asked", afterConnect, w.store.syncs().size)
+        w.runFor(10 * 60_000)
+        w.session.syncOnOpen(); w.runFor(60_000)
+        assertEquals("thirteen minutes on, opening the app starts a pass", afterConnect + 1, w.store.syncs().size)
+        w.session.syncOnOpen(); w.session.syncOnOpen(); w.runFor(60_000)
+        assertEquals(afterConnect + 1, w.store.syncs().size)
+    }
+
+    /** "Synced just now" beside a 20-minute-old heart reading: passes a few minutes apart skipped today's heart rate. */
+    @Test fun passesMinutesApartStillFetchTodaysHeartRate() {
+        val w = World()
+        w.begin(); w.runFor(60_000)
+        fun hrAsks() = w.transport!!.sent.count { it.isNotEmpty() && it[0] == 0x16.toByte() }
+        val first = hrAsks()
+        assertTrue("the connect pass asked for heart rate", first > 0)
+        w.runFor(5 * 60_000)
+        w.session.syncOnOpen(); w.runFor(30_000)
+        val second = hrAsks()
+        assertTrue("opening the app six minutes on asks for today's heart rate again", second > first)
+        w.runFor(3 * 60_000); w.transport!!.dropLink(); w.transport!!.inRange = true; w.session.reconnectNow(); w.runFor(60_000) // the link drops and comes back: the reconnect pass asks too
+        assertTrue("a reconnect pass minutes later asks again", hrAsks() > second)
+    }
+
+    /** A pass over past days holds a fast link and gives it back; a pass for today alone leaves the link as it is. */
+    @Test fun onlyAPassOverPastDaysAsksForAFastLink() {
+        val w = World()
+        w.begin(); w.runFor(5 * 60_000) // the first pass fetches the whole week
+        assertEquals(listOf(true, false), w.transport!!.fastAsks)
+        assertFalse(w.session.live.value.syncing)
+        w.session.syncNow(); w.runFor(60_000)
+        assertEquals("every past day is in: today alone, no fast link", listOf(true, false), w.transport!!.fastAsks)
+        w.session.syncNow(6); w.runFor(5 * 60_000)
+        assertEquals(listOf(true, false, true, false), w.transport!!.fastAsks)
+    }
+
     @Test fun aSpotCheckAskedForDuringASyncRunsAfterIt() {
         val w = World()
         w.begin(); w.runFor(2_500)
@@ -536,6 +772,58 @@ class RingSessionTest {
         val w = World()
         w.begin(); w.runFor(5 * 60_000)
         w.transport!!.failPermanently = true
+        w.transport!!.dropLink(); w.runFor(1_000)
+        val attempts = w.transport!!.connects
+        w.runFor(3_600_000L); w.session.heartbeat(); w.runFor(1_000)
+        assertEquals(attempts, w.transport!!.connects)
+        assertTrue(w.session.live.value.linkDetail.endsWith("Choose the ring again."))
+    }
+
+    /** A ring that keeps losing its link and coming straight back is counted, and the count is saved. */
+    @Test fun quickDropsAreCounted() {
+        val w = World()
+        w.begin(); w.runFor(5 * 60_000)
+        repeat(panko.core.LinkDrops.MANY) {
+            w.transport!!.dropLink(); w.transport!!.inRange = true
+            w.runFor(60_000)
+            assertTrue(w.session.live.value.connected)
+        }
+        assertEquals(panko.core.LinkDrops.MANY, w.session.live.value.quickDrops)
+        assertEquals(panko.core.LinkDrops.MANY, panko.core.LinkDrops.decode(w.prefs.linkDrops).recent(w.utc()))
+    }
+
+    /** Disconnecting from the app and connecting again is not a drop, and choosing another ring starts the count afresh. */
+    @Test fun askedForDisconnectsAreNotDrops() {
+        val w = World()
+        w.begin(); w.runFor(5 * 60_000)
+        repeat(3) { w.session.disconnect(); w.runFor(2_000); w.session.reconnectNow(); w.runFor(10_000) }
+        assertTrue(w.session.live.value.connected)
+        assertEquals(0, w.session.live.value.quickDrops)
+        w.transport!!.dropLink(); w.transport!!.inRange = true; w.runFor(60_000)
+        assertEquals(1, w.session.live.value.quickDrops)
+        w.session.connectTo("02:00:00:00:00:02", "Other"); w.runFor(10_000)
+        assertEquals(0, w.session.live.value.quickDrops)
+    }
+
+    /** A ring that has worked before and then comes back without its service (a bad discovery over a poor link)
+     *  is retried and gets back by itself. */
+    @Test fun aKnownRingMissingItsServiceIsRetried() {
+        val w = World()
+        w.begin(); w.runFor(5 * 60_000)
+        w.transport!!.failPermanently = true; w.transport!!.missingService = true
+        w.transport!!.dropLink(); w.runFor(1_000)
+        assertFalse(w.session.live.value.linkDetail.endsWith("Choose the ring again."))
+        w.transport!!.failPermanently = false; w.transport!!.inRange = true
+        w.runFor(3_600_000L)
+        assertTrue(w.session.live.value.connected)
+    }
+
+    /** A device that has never answered as a ring and has no ring service is still given up on. */
+    @Test fun anUnknownDeviceMissingTheServiceIsNotRetried() {
+        val w = World()
+        w.begin(); w.runFor(5 * 60_000)
+        w.prefs.provenRing = null
+        w.transport!!.failPermanently = true; w.transport!!.missingService = true
         w.transport!!.dropLink(); w.runFor(1_000)
         val attempts = w.transport!!.connects
         w.runFor(3_600_000L); w.session.heartbeat(); w.runFor(1_000)

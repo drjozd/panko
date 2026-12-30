@@ -107,6 +107,25 @@ class ProtocolTest {
         assertFalse(Commands.isDangerous(Commands.vibrate(2)))
     }
 
+    /** Panko firmware's closing block (all zero, 23:45 of the day) ends the step leg at once; real packets from the 25 Dec 2026 log. */
+    @Test fun pagerEndsTheStepLegOnPankosClosingBlock() {
+        val pager = HistoryPager(settleMs = 2000, stallMs = 6000)
+        pager.endBlock = true
+        pager.start(listOf(0), now = 0)
+        assertNull(pager.onFrame(pkt("107c8f2e6b001100000000000000000000000000"), 100))   // a block with steps
+        assertNull(pager.onFrame(pkt("117c8f2e6b000000002828282828282828282828"), 110))   // its sleep block
+        assertNull(pager.onFrame(pkt("108c9d2e6b000000000000000000000000000000"), 120))   // all zero but not 23:45: not the end
+        val hr = pager.onFrame(pkt("10fcff2e6b000000000000000000000000000000"), 130)!!    // the closing block
+        assertEquals("1600", hex(hr).substring(0, 4))
+        assertTrue(pager.reports.isEmpty()); assertTrue(pager.running)
+        // stock firmware: the same block only counts as data, and silence ends the leg
+        val stock = HistoryPager(settleMs = 2000, stallMs = 6000)
+        stock.start(listOf(0), now = 0)
+        assertNull(stock.onFrame(pkt("10fcff2e6b000000000000000000000000000000"), 130))
+        assertNull(stock.tick(2000))
+        assertEquals("1600", hex(stock.tick(2200)!!).substring(0, 4))
+    }
+
     @Test fun pagerWaitsForEachDayToFinish() {
         val pager = HistoryPager(settleMs = 2000, stallMs = 6000)
         val first = pager.start(listOf(0, 1), now = 0)!!
@@ -222,31 +241,4 @@ class ProtocolTest {
         assertEquals("bc0100" + "00000000" + "00000000" + "00000000", hex(Commands.lightWearConfig(false)).substring(0, 30))
     }
 
-    @Test fun ringSpellsPackets() {
-        val c = RingClock(java.time.ZoneOffset.UTC)
-        // 06 03: a flick −x, 2.2 g, palm up, 40 ms, move 7; a plain 06 stays a ring action
-        assertEquals(RingEvent.Primitive(1, 1, 35, 5, 40, 7), Decoder.decode(pkt("0603010123050a07"), c))
-        assertEquals(2.1875, (Decoder.decode(pkt("0603010123050a07"), c) as RingEvent.Primitive).strengthG, 1e-9)
-        assertEquals(RingEvent.RingAction(2), Decoder.decode(pkt("0602"), c))
-        assertEquals(RingEvent.RingAction(3), Decoder.decode(byteArrayOf(6, 3, 1), c))
-        // BA state
-        val st = Decoder.decode(pkt("ba0364b004f4011005000200010003000400090c"), c) as RingEvent.SpellState
-        assertEquals(RingEvent.SpellState(3, 100, 1200, 500, 16, 5, 2, 1, 3, 4, 9, 12), st)
-        assertTrue(st.armed)
-        assertTrue(Decoder.decode(byteArrayOf(0xba.toByte(), 1), c) is RingEvent.Unknown)
-        // BB: a burst's start, then readings in 1/16 g (signed)
-        assertEquals(RingEvent.MotionBurstStart(4, 100, 80, 1, 2, 35, 4, 40, 1), Decoder.decode(pkt("bb04ff64500102230" + "40a0110"), c))
-        val b = Decoder.decode(pkt("bb040a02" + "10f000" + "0000f0"), c) as RingEvent.MotionBurst
-        assertEquals(4, b.id); assertEquals(10, b.first); assertEquals(2, b.samples.size)
-        assertEquals(Vec3(1.0, -1.0, 0.0), b.samples[0]); assertEquals(Vec3(0.0, 0.0, -1.0), b.samples[1])
-        // a count past the packet is cut to what fits
-        assertEquals(5, (Decoder.decode(pkt("bb0100ff"), c) as RingEvent.MotionBurst).samples.size)
-        // commands
-        assertEquals("ba0101", hex(Commands.spellArm(true)).substring(0, 6))
-        assertEquals("ba0100", hex(Commands.spellArm(false)).substring(0, 6))
-        assertEquals("ba0302", hex(Commands.motionRecorder(9)).substring(0, 6))
-        assertEquals("a0320f", hex(Commands.greenFlash()).substring(0, 6))
-        // thresholds: the defaults as the firmware's pk_flick_defaults
-        assertEquals("ba02b004f401dc05" + "1e9610193c3c030a193c1e1e", hex(Commands.flickThresholds(FlickDetector.Config())))
-    }
 }

@@ -25,6 +25,9 @@ import androidx.compose.ui.unit.dp
 import panko.app.data.EnergyState
 import panko.app.ui.Format
 import panko.app.ui.components.CardTitle
+import panko.app.ui.components.HowWeKnow
+import panko.app.ui.components.Kind
+import panko.core.EnergyCurve
 import panko.app.ui.components.LegendDot
 import panko.app.ui.components.PankoCard
 import panko.app.ui.components.Space
@@ -43,7 +46,7 @@ fun EnergyCard(e: EnergyState, zone: ZoneId, nowUtc: Long) {
     val p = e.prediction
     val g = e.gauge
     PankoCard {
-        CardTitle("Energy today", trailing = "Estimate")
+        CardTitle("Energy today", kind = Kind.ESTIMATED)
         Row(verticalAlignment = Alignment.Bottom) {
             Text("${g.level}", style = Panko.type.display, color = c.ready)
             Spacer(Modifier.width(Space.s))
@@ -91,11 +94,13 @@ fun EnergyCard(e: EnergyState, zone: ZoneId, nowUtc: Long) {
                 (if (ev.delta >= 0) "+${ev.delta}" else "−${abs(ev.delta)}"), style = Panko.type.caption,
                 color = if (ev.kind.charges) c.text else c.textMuted)
         }
-        Text("An estimate: the curve comes from when you woke, your body clock and " +
-            (if (p.debtMin >= 20) "your sleep debt (${Format.duration(p.debtMin)})" else "your sleep") +
-            ". The live level starts at " + (if (e.startAssumed) "a middling ${g.start}" else "this morning's Ready (${g.start})") +
-            ", drains with activity, a raised heart rate and tense stretches, and recharges in calm rest and naps.",
-            style = Panko.type.caption, color = c.textFaint, modifier = Modifier.padding(top = Space.s))
+        Text("Starts at " + (if (e.startAssumed) "a middling ${g.start}" else "this morning's Ready (${g.start})") + ". The dashed curve comes from when you woke, your body clock and " +
+            (if (p.debtMin >= 20) "your sleep debt (${Format.duration(p.debtMin)})." else "your sleep."),
+            style = Panko.type.caption, color = c.textMuted, modifier = Modifier.padding(top = Space.s))
+        HowWeKnow("every 10 min\n−%.1f  awake\n−%.2f  per bpm over resting + %d\n−%.1f  per 1,000 steps\n−%.1f  tense stretch\n+%.1f  calm rest\n+%.1f  nap".format(
+            EnergyCurve.AWAKE_DRAIN, EnergyCurve.HR_DRAIN_PER_BPM, EnergyCurve.HR_FREE_BPM, EnergyCurve.STEP_DRAIN, EnergyCurve.TENSE_DRAIN, EnergyCurve.CALM_CHARGE, EnergyCurve.NAP_CHARGE),
+            "Weights" to "A first guess, not fitted to anyone. No ring can measure energy; this adds up what usually costs it.",
+            "Code" to "core/EnergyCurve.kt")
     }
 }
 

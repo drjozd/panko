@@ -54,6 +54,8 @@ enum class ReadingKind(val key: String) {
     SCREEN_NIGHT("screen_night"),
     /** How you feel this morning, 1 (awful) to 5 (great), for tuning Ready ([panko.core.ReadinessTuning]). */
     FEEL("feel"),
+    /** A heart rate the phone worked out of one of the ring's periodic readings while the hand moved (trial): v1 = beats a minute. */
+    HEART_RATE_MOVING("hr_moving"),
 }
 
 data class Reading(val utc: Long, val kind: String, val v1: Int, val v2: Int?, val v3: Int?, val note: String?)
@@ -77,6 +79,8 @@ interface HealthStore {
         readings(ReadingKind.BATTERY, fromUtc, toUtc, 5000).map { BatterySample(it.utc, it.v1, it.v2 == 1) }
 
     /** Readings you typed in from other devices ([ManualReading]), oldest first. */
+    /** Saved activities ([panko.core.Workout]) that overlap this stretch, oldest first. */
+    fun workouts(fromUtc: Long, toUtc: Long): List<panko.core.Workout.Record> = emptyList()
     fun manual(fromUtc: Long, toUtc: Long): List<panko.core.ManualReading> = emptyList()
 
     /** Stretches you marked as "ring not worn" that touch [fromUtc, toUtc), oldest first ([WornStore] leaves their readings out). */

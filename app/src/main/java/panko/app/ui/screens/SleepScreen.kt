@@ -13,13 +13,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import panko.app.ui.components.InfoDialog
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -33,18 +28,15 @@ import panko.app.data.SleepState
 import panko.app.ui.Format
 import panko.app.ui.components.CardTitle
 import panko.app.ui.components.ContributorRow
-import panko.app.ui.components.DayStepper
 import panko.app.ui.components.EmptyState
 import panko.app.ui.components.Hairline
-import panko.app.ui.components.Hypnogram
-import panko.app.ui.components.LegendDot
+import panko.app.ui.components.NightShape
 import panko.app.ui.components.Overline
 import panko.app.ui.components.PankoCard
-import panko.app.ui.components.Pill
 import panko.app.ui.components.HeroScore
-import panko.app.ui.components.ScoreRing
-import panko.app.ui.components.ScreenHeader
-import panko.app.ui.components.SettingRow
+import panko.app.ui.components.HowWeKnow
+import panko.app.ui.components.Kind
+import panko.app.ui.components.LinkText
 import panko.app.ui.components.Space
 import panko.app.ui.components.StatRow
 import panko.app.ui.components.TrendBars
@@ -56,9 +48,8 @@ import java.time.ZoneId
 import kotlin.math.roundToInt
 
 /**
- * One night on one screen: the hypnogram with its numbers, then the week. What shaped the score, heart while
- * asleep, habits, screen time and tag discoveries are listed under "More about this night", each row opening its
- * own sheet; the score ring opens what shaped it.
+ * One night, all of it on the page: its shape and numbers, how the score and the stages were worked out, the body
+ * while asleep, the week, habits, and what your tags show.
  */
 @Composable
 fun SleepScreen(state: SleepState?, today: LocalDate, zone: ZoneId, onPrevious: () -> Unit, onNext: () -> Unit,
@@ -72,21 +63,23 @@ fun SleepScreen(state: SleepState?, today: LocalDate, zone: ZoneId, onPrevious: 
                 onTrends: (() -> Unit)? = null,
                 /** Opens "Why did this change?" for the night shown; none in previews. */
                 onWhy: ((LocalDate) -> Unit)? = null) {
-    // the row of "More about this night" whose sheet is open
-    var open by remember { mutableStateOf<String?>(null) }
     var fixing by remember { mutableStateOf(false) }
     val onFix: (() -> Unit)? = if (fixNight != null && state?.fix != null) { { fixing = true } } else null
-    val more = if (state != null) moreAboutNight(state, today, zone, setBankUntil, onWhy?.let { f -> { open = null; f(state.date) } }) else emptyList()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = Space.gutter, end = Space.gutter, top = Space.l, bottom = panko.app.ui.components.floatingNavClearance()),
+            .padding(start = Space.gutter, end = Space.gutter, top = Space.l, bottom = panko.app.ui.components.bottomNavClearance()),
         verticalArrangement = Arrangement.spacedBy(Space.m),
     ) {
         TabHeader("Sleep", state?.let { Format.night(it.date, today) }, state?.date?.takeIf { it == today }?.let { Format.nightRange(it) },
             state != null && state.date < today, onPrevious, onNext)
         if (state == null) return@Column
         val n = state.night
-        if (n != null) { NightHero(n, zone, { open = SHAPED_THE_SCORE }, onFix, state.fix?.edits?.isNotEmpty() == true); NightVitalsCard(n) }
+        if (n != null) {
+            NightHero(n, zone, onFix, state.fix?.edits?.isNotEmpty() == true)
+            ContributorsCard(n, zone, onWhy?.let { f -> { f(state.date) } })
+            HeartDuringSleep(n)
+            NightVitalsCard(n)
+        }
         else PankoCard {
             EmptyState(R.drawable.ic_bedtime, "No sleep for this night", state.reason?.message ?: "Nothing synced for this night yet.")
             Spacer(Modifier.height(Space.l))
@@ -95,57 +88,22 @@ fun SleepScreen(state: SleepState?, today: LocalDate, zone: ZoneId, onPrevious: 
             if (onFix != null) FixLink("Slept anyway? Set the times yourself", onFix)
         }
         WeekCard(state)
-        MoreCard("More about this night", more, onTrends) { open = it }
+        HabitsCard(state)
+        SleepBankCard(state, today, setBankUntil)
         state.caffeine?.let { CaffeineCard(it, zone, System.currentTimeMillis() / 1000) }
+        state.screen?.let { ScreenTimeCard(it) }
+        DiscoveriesCard(state)
         if (onSmartAlarm != null) PankoCard(padding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.xl, vertical = Space.xs)) {
             panko.app.ui.components.SettingRow("Smart alarm", alarmLine, "Wake at a good moment in a window", icon = R.drawable.ic_timer, onClick = onSmartAlarm)
         }
+        if (onTrends != null) TrendsRow(onTrends)
     }
     if (fixing && state != null && fixNight != null) NightFixSheet(state, zone, fixNight) { fixing = false }
-    MoreSheet(more, open) { open = null }
-}
-
-/** The row, here and on Activity, that the score ring opens too. */
-internal const val SHAPED_THE_SCORE = "What shaped the score"
-
-/** The rows under the week: each with the one line that says whether it's worth opening. */
-internal fun moreAboutNight(state: SleepState, today: LocalDate, zone: ZoneId, setBankUntil: ((Long) -> Unit)? = null,
-                             onWhy: (() -> Unit)? = null): List<MoreItem> = buildList {
-    val n = state.night
-    if (n != null) {
-        add(MoreItem(SHAPED_THE_SCORE, n.night.contributors.minByOrNull { it.value }?.let { "Lowest part: ${it.key}, ${it.value} of 100" }) {
-            ContributorsCard(n, zone, onWhy)
-            Text((listOfNotNull(n.latencyMin?.let(::latencyLine), upLine(n.up.size)) + listOf("${n.night.awakeBouts} ${if (n.night.awakeBouts == 1) "wake-up" else "wake-ups"}, " +
-                (if (n.night.source == SleepScorer.Source.RING) "sleep and wake times from the ring." else "sleep and wake times estimated by Panko from movement and heart rate.")) +
-                n.night.notes + ("Light, deep and REM are a rough estimate from the time of night and your heart rate, checked against " +
-                    "38 nights of Fitbit sleep stages: about 6 minutes in 10 agree, and the night's REM and deep totals follow a typical share " +
-                    "of sleep rather than being measured.")).joinToString("\n"),
-                style = Panko.type.caption, color = Panko.colors.textMuted, modifier = Modifier.padding(horizontal = Space.xs))
-        })
-        add(MoreItem("Heart while asleep", listOfNotNull(n.restingHr?.let { "Resting $it bpm" }, n.night.lowestHr?.let { "lowest $it" })
-            .joinToString(" · ").ifEmpty { "No heart rate this night" }) { HeartDuringSleep(n) })
-    }
-    add(MoreItem("Habits", listOfNotNull(
-        state.debt?.let { if (it.minutes < 20) "No sleep debt" else "Sleep debt ${Format.duration(it.minutes)}" },
-        state.regularity?.let { "regularity ${it.score} / 100" },
-    ).joinToString(" · ").ifEmpty { "Sleep debt, regularity, bedtime window and body clock" }) { HabitsCard(state) })
-    add(MoreItem("Sleep bank", state.bank?.let { bankLine(it.minutes) } ?: "Sleep owed or banked over two weeks") {
-        SleepBankCard(state, today, setBankUntil)
-    })
-    state.screen?.let { w ->
-        add(MoreItem("Screen before sleep", w.last?.let { "${it.beforeMin} min in the hour before you fell asleep" } ?: "Nothing recorded for this night") {
-            ScreenTimeCard(w)
-        })
-    }
-    val tags = state.discoveries.map { it.tag }.distinct().size
-    add(MoreItem("What your tags show", when (tags) { 0 -> "Nothing clear yet"; 1 -> "A pattern after 1 tag"; else -> "Patterns after $tags tags" }) {
-        DiscoveriesCard(state)
-    })
 }
 
 /** The marks along the top of the night: why the readings around them don't count. */
 private fun upLine(times: Int): String? = if (times == 0) null else
-    "Up ${if (times == 1) "once" else "$times times"} in the night (the ${if (times == 1) "mark" else "marks"} along the top of the chart): " +
+    "Up ${if (times == 1) "once" else "$times times"} in the night (the ${if (times == 1) "mark" else "marks"} along the top of the drawing): " +
         "heart rate and variability from then and the 20 minutes after are left out of the night's figures."
 
 private fun advice(reason: SleepScorer.NoNight?): String = when (reason) {
@@ -156,53 +114,57 @@ private fun advice(reason: SleepScorer.NoNight?): String = when (reason) {
 }
 
 @Composable
-private fun NightHero(d: NightDetail, zone: ZoneId, onScore: () -> Unit, onFix: (() -> Unit)? = null, corrected: Boolean = false) {
+private fun NightHero(d: NightDetail, zone: ZoneId, onFix: (() -> Unit)? = null, corrected: Boolean = false) {
     val c = Panko.colors
     val n = d.night
     PankoCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Overline("Asleep")
-                Text(Format.duration(n.asleepMin), style = Panko.type.display, color = c.text)
+                Text("~" + Format.duration(n.asleepMin), style = Panko.type.display, color = c.text)
                 Text("${Format.approxRange(n.onsetUtc, n.wakeUtc, zone)} · ${Format.duration(Format.approxSpanMin(n.onsetUtc, n.wakeUtc))} in bed",
                     style = Panko.type.label, color = c.textMuted)
             }
-            HeroScore(d.score.value, d.score.verdict, c.sleep, onClick = onScore)
+            HeroScore(d.score.value, d.score.verdict)
         }
         Spacer(Modifier.height(Space.l))
-        Hypnogram(n.stages, n.onsetUtc, zone, heartRate = d.heartRate, up = d.up)
+        NightShape(n.stages, n.onsetUtc, zone, heartRate = d.heartRate, up = d.up)
         Spacer(Modifier.height(Space.m))
         StatRow(
-            Triple(Format.duration(n.deepMin), "deep", c.sleepDeep),
-            Triple(Format.duration(n.remMin), "REM", c.sleepRem),
-            Triple(Format.duration(n.lightMin), "light", c.sleepLightText),
+            Triple("~" + Format.duration(n.deepMin), "deep", c.sleepDeep),
+            Triple("~" + Format.duration(n.remMin), "REM", c.sleepRem),
+            Triple("~" + Format.duration(n.lightMin), "light", c.sleepLight),
             // in bed minus asleep, from the same rounded times shown above, so the three tiles add up
-            Triple(Format.duration((Format.approxSpanMin(n.onsetUtc, n.wakeUtc) - n.asleepMin).coerceAtLeast(0)), "awake", c.awakeText),
+            Triple(Format.duration((Format.approxSpanMin(n.onsetUtc, n.wakeUtc) - n.asleepMin).coerceAtLeast(0)), "awake", c.awake),
         )
+        val notes = listOfNotNull(d.latencyMin?.let(::latencyLine), upLine(d.up.size)) + n.notes
+        if (notes.isNotEmpty()) Text(notes.joinToString("\n"), style = Panko.type.caption, color = c.textMuted, modifier = Modifier.padding(top = Space.m))
+        HowWeKnow(null,
+            "Times" to if (n.source == SleepScorer.Source.RING) "Sleep and wake times come from the ring." else "Sleep and wake times are worked out by Panko from when your hand lay still and your heart slowed.",
+            "Stages" to "Read from the time of night and your heart rate, minute by minute. The night's deep and REM totals follow a typical share of sleep, they aren't measured.",
+            "Checked" to "Against 38 nights of a Fitbit: 59 % of minutes agree, κ 0.31. The time of night alone reaches 0.29, so read the shape, not the minutes.",
+            "Code" to "core/SleepScorer.kt, core/SleepStager.kt")
         if (onFix != null) FixLink(if (corrected) "Your times · change" else "Wrong times? Fix this night", onFix)
     }
 }
 
 /** A quiet link under the night: opens Fix this night. */
 @Composable
-private fun FixLink(text: String, onClick: () -> Unit) {
-    Text(text, style = Panko.type.label, color = Panko.colors.primary,
-        modifier = Modifier.fillMaxWidth().padding(top = Space.s)
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick).padding(vertical = Space.xs),
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-}
+private fun FixLink(text: String, onClick: () -> Unit) = LinkText(text, Modifier.padding(top = Space.xs), onClick)
 
 @Composable
 private fun ContributorsCard(d: NightDetail, zone: ZoneId, onWhy: (() -> Unit)? = null) {
     val n = d.night
     PankoCard {
-        CardTitle("What shaped the score")
+        CardTitle("What makes the score ${d.score.value}", kind = Kind.OURS)
         Text("Each part is scored out of 100; the score is their weighted average.", style = Panko.type.caption, color = Panko.colors.textMuted)
         Spacer(Modifier.height(Space.xs))
         val details = mapOf(
             "Total sleep" to Format.duration(n.asleepMin),
             "Efficiency" to "${n.asleepMin * 100 / Format.approxSpanMin(n.onsetUtc, n.wakeUtc).coerceAtLeast(1)}% of the time in bed",
-            "Restfulness" to "${n.awakeBouts} ${if (n.awakeBouts == 1) "wake-up" else "wake-ups"}",
+            // brief stirs are part of any night (a sleep lab sees about twelve); only the long ones count
+            "Restfulness" to "${n.longWakeUps} ${if (n.longWakeUps == 1) "wake-up" else "wake-ups"} of ${SleepScorer.LONG_WAKE_MIN} min or more" +
+                (n.awakeBouts - n.longWakeUps).let { if (it > 0) ", $it brief" else "" },
             "Timing" to "midpoint ${Format.approxTime((n.onsetUtc + n.wakeUtc) / 2, zone)}",
             "Deep sleep" to "${if (n.asleepMin == 0) 0 else n.deepMin * 100 / n.asleepMin}% of sleep",
         )
@@ -210,7 +172,13 @@ private fun ContributorsCard(d: NightDetail, zone: ZoneId, onWhy: (() -> Unit)? 
             Spacer(Modifier.height(Space.m))
             ContributorRow(k, v, details[k] ?: "", Panko.colors.sleep, weightPct = if (k == "Total sleep") 40 else 15)
         }
-        if (onWhy != null) WhyLink(onWhy)
+        if (onWhy != null) LinkText("Why did this change?", onClick = onWhy)
+        fun part(k: String) = n.contributors[k] ?: 0
+        HowWeKnow("0.40 × ${part("Total sleep")} + 0.15 × (${part("Efficiency")} + ${part("Restfulness")} + ${part("Timing")} + ${part("Deep sleep")}) = ${d.score.value}",
+            *listOfNotNull("Weights" to "Our own judgement, not fitted to a study.",
+                if (n.source == SleepScorer.Source.RING) null else "Weak spot" to "This night's deep sleep is an estimate from a typical share, so its part says little about you.",
+                "Wake-ups" to "From the ring's movement only. On 23 people in a sleep lab (Walch 2019, PhysioNet sleep-accel, a watch on the wrist) the ring's rule found 86 awake minutes a night where the lab saw 31, so Panko trims 2 minutes off each end of an awake stretch: 34. The lab sees about 12 brief wakings a night; only those of ${SleepScorer.LONG_WAKE_MIN} minutes or more count here.",
+                "Code" to "core/SleepScorer.kt").toTypedArray())
     }
 }
 
@@ -219,7 +187,7 @@ private fun HeartDuringSleep(d: NightDetail) {
     val c = Panko.colors
     val n = d.night
     PankoCard {
-        CardTitle("Heart while asleep")
+        CardTitle("Heart while asleep", kind = Kind.MEASURED)
         Spacer(Modifier.height(Space.m))
         StatRow(
             Triple(d.restingHr?.let { "$it" } ?: "–", "resting", c.heart),
@@ -247,43 +215,53 @@ private fun WeekCard(state: SleepState) {
 
 @Composable
 private fun HabitsCard(state: SleepState) {
-    // one plain line per habit; how each is worked out is one tap away rather than spelled out on the card
-    var explain by remember { mutableStateOf<Pair<String, String>?>(null) }
     val need = Format.duration(state.needMin)
     PankoCard(padding = PaddingValues(horizontal = Space.xl, vertical = Space.m)) {
-        CardTitle("Habits", Modifier.padding(top = Space.s))
+        CardTitle("Habits", kind = Kind.ESTIMATED)
+        Spacer(Modifier.height(Space.s))
         val d = state.debt
-        SettingRow("Sleep debt", d?.let { if (it.minutes < 20) "None" else Format.duration(it.minutes) } ?: "Needs 3 nights",
+        Habit("Sleep debt", d?.let { if (it.minutes < 20) "None" else Format.duration(it.minutes) } ?: "Needs 3 nights",
             d?.let { if (it.nights >= 7) "Below your $need this week" else "Below your $need over ${it.nights} nights" } ?: "How far short of your $need the week fell",
-            explains = true, onClick = { explain = "Sleep debt" to
                 "The sleep you missed against your $need over the last 7 nights. Recent nights count most, and a night longer than $need " +
-                "pays back half of the extra. Nights Panko couldn't score count as nothing, not as zero sleep." })
-        Hairline()
+                "pays back half of the extra. Nights Panko couldn't score count as nothing, not as zero sleep.")
+        Hairline(Modifier.padding(vertical = Space.s))
         val r = state.regularity
-        SettingRow("Regularity", r?.let { "${it.score} / 100" } ?: "Needs 5 nights",
+        Habit("Regularity", r?.let { "${it.score} / 100" } ?: "Needs 5 nights",
             r?.let { "Bedtime varies ±${it.bedSpreadMin}m, wake ±${it.wakeSpreadMin}m" } ?: "How steady your sleep times are",
-            explains = true, onClick = { explain = "Regularity" to
                 "How much your bedtime and wake time move from night to night over the last two weeks. Within 15 minutes either way " +
-                "scores 100; it falls as the bigger of the two spreads grows, reaching 0 at 90 minutes." })
-        Hairline()
+                "scores 100; it falls as the bigger of the two spreads grows, reaching 0 at 90 minutes.")
+        Hairline(Modifier.padding(vertical = Space.s))
         val b: SleepHabits.BedtimeWindow? = state.bedtime
-        SettingRow("Bedtime window", b?.let { "${Format.clock(it.startMin)}–${Format.clock(it.endMin)}" } ?: "Needs 3 nights",
+        Habit("Bedtime window", b?.let { "${Format.clock(it.startMin)}–${Format.clock(it.endMin)}" } ?: "Needs 3 nights",
             b?.let { "To wake rested at your usual ${Format.clock(it.typicalWakeMin)}" } ?: "When to go to bed to wake rested",
-            explains = b != null, onClick = b?.let { w -> { explain = "Bedtime window" to
+            b?.let { w ->
                 "Your usual wake-up (${Format.clock(w.typicalWakeMin)}, the middle of the last two weeks), less the $need you need, " +
                 "${Format.duration(w.settleMin)} to fall asleep" + (if (w.paybackMin > 0) " and ${Format.duration(w.paybackMin)} toward your sleep debt" else "") +
                 (if (w.bankMin > 0) ", ${Format.duration(w.bankMin)} more to bank sleep ahead" else "") +
-                ", with 15 minutes either side." } })
-        Hairline()
+                ", with 15 minutes either side." })
+        Hairline(Modifier.padding(vertical = Space.s))
         val k = state.bodyClock
-        SettingRow("Body clock", k?.lean?.label ?: "Needs ${SleepHabits.BODY_CLOCK_MIN_NIGHTS} nights",
+        Habit("Body clock", k?.lean?.label ?: "Needs ${SleepHabits.BODY_CLOCK_MIN_NIGHTS} nights",
             k?.let { "Middle of your sleep is around ${Format.clock(it.midpointMin)}" } ?: "Whether you lean early or late",
-            explains = k != null, onClick = k?.let { b -> { explain = "Body clock" to
+            k?.let { b ->
                 "The middle of your sleep over ${b.nights} " + (if (b.freeDays) "weekend mornings, which show your clock best because no alarm sets them" else "nights") +
                 ". Before ${Format.clock(SleepHabits.EARLY_BEFORE_MIN)} leans early, after ${Format.clock(SleepHabits.LATE_AFTER_MIN)} leans late. " +
-                "It shifts slowly, so a bedtime that fights it is harder to keep." } })
+                "It shifts slowly, so a bedtime that fights it is harder to keep." })
     }
-    explain?.let { (t, body) -> InfoDialog(t, body) { explain = null } }
+}
+
+/** One habit: its value, what it says, and how it is worked out. */
+@Composable
+private fun Habit(name: String, value: String, says: String, how: String?) {
+    val c = Panko.colors
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Column(Modifier.weight(1f)) {
+            Text(name, style = Panko.type.bodyStrong, color = c.text)
+            Text(says, style = Panko.type.label, color = c.text)
+        }
+        Text(value, style = Panko.type.numberSmall, color = c.text, modifier = Modifier.padding(start = Space.m))
+    }
+    if (how != null) Text(how, style = Panko.type.caption, color = c.textMuted, modifier = Modifier.padding(top = Space.xs))
 }
 
 @Composable

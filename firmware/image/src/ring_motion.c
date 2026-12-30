@@ -7,7 +7,6 @@
 #define ACCEL_ADDR 0x18
 
 static uint8_t accel_variant;
-static uint8_t last_overrun;        /* the last FIFO read found it overrun (read in the same tick: needs no retention) */
 
 static void i2c_delay(void)
 {
@@ -161,24 +160,6 @@ uint8_t ring_accel_variant(void)
     return accel_variant;
 }
 
-/*
- * 1.214: the output rate, 50 or 100 readings a second (ring spells, only while the phone has armed them). CTRL_REG1
- * keeps everything ring_accel_init wrote but the rate nibble (0x47: 50 Hz, 0x57: 100 Hz; X, Y, Z on, normal power).
- * The FIFO is restarted afterwards so that it never holds readings of both rates.
- */
-bool ring_accel_set_rate(bool fast)
-{
-    bool ok = accel_write(0x20, fast ? 0x57 : 0x47);
-    ok = accel_write(0x2e, 0x00) && ok;
-    ok = accel_write(0x2e, 0x9f) && ok;
-    return ok;
-}
-
-bool ring_accel_overrun(void)
-{
-    return last_overrun != 0;
-}
-
 uint8_t ring_accel_read_fifo(ring_sample_t *samples, uint8_t capacity)
 {
     uint8_t source = 0;
@@ -186,11 +167,9 @@ uint8_t ring_accel_read_fifo(ring_sample_t *samples, uint8_t capacity)
     uint8_t count;
     uint8_t read_count = 0;
 
-    last_overrun = 0;
     if (!accel_read(0x2f, &source, 1)) {
         return 0;
     }
-    last_overrun = (source & 0x40) != 0;
     count = source & 0x1f;
     if ((source & 0x40) != 0) {
         count = 32;                 /* overrun: the FIFO is full; read it rather than drop it */

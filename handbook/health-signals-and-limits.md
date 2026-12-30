@@ -65,6 +65,9 @@ This took more iterations than anything else, and the order they failed in is wo
 9. **Flat and still (1.222):** a ring lying flat (its hole upright, within about 12 degrees) at the end of two still
    minutes counts as off until it moves. A worn ring is almost never in that position, asleep included. It is one
    sure sign of "off", not the only way a ring can be off.
+10. **Flat means no light (1.225):** ten seconds flat and unmoved and nothing optical starts or keeps running, the
+    wearer's own readings included, and nothing is measured on the charger. The two-minute rule above still decides
+    the minute log's "off".
 
 Lessons: test on a moving hand outdoors before believing a wear rule; prefer rules that withhold a doubtful number
 over rules that switch the sensor off; keep every threshold adjustable over Bluetooth (`bc 01`) so it can be tuned
@@ -79,9 +82,10 @@ reading only when neighbours within five minutes agree with it. The cost: a long
 because at about 110 steps a minute the blocked bands cover 51–59, 101–119 and 152–178 bpm.
 
 The firmware has no room for real motion cancelling (retained RAM is full). The realistic route is a workout mode on
-the phone: stream raw pulse frames and the accelerometer, and track the pulse there with the movement known. Nobody
-has built it. A recording of a real moving hand with a chest-strap reference would be the first step; the existing
-walking test signal is synthetic.
+the phone: stream raw pulse frames and the accelerometer, and track the pulse there with the movement known. A first
+version exists and is marked experimental (`WorkoutHeart`, with the learned `BeliefHeart` on trial beside it; start
+one on Activity). It has been scored on public datasets, not yet against a chest strap on this ring through a whole
+workout, so treat its numbers as unproven.
 
 ## Things decided, so they are not re-argued by accident
 
@@ -94,7 +98,7 @@ walking test signal is synthetic.
 
 ## Open work, roughly by value
 
-- **Workout heart rate on the phone** from the raw streams (above).
+- **Workout heart rate on the phone**: proving the experimental version against a chest strap on a real moving hand.
 - **A memory-read command in Panko firmware** (read-only, like the patched stock build had), so contributors can
   make the dumps the boot test needs from their own ring.
 - **Cold-finger data** for the heartbeat-proof threshold, and outdoor data for every wear rule.

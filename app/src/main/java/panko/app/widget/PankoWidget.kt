@@ -38,7 +38,6 @@ import panko.app.data.SleepCard
 import panko.app.ui.Format
 import panko.app.ui.theme.DarkPanko
 import panko.app.ui.theme.LightPanko
-import java.time.ZoneId
 
 /** Home-screen widget: Ready, last night, steps, ring battery and the morning brief's verdict at a glance. Tapping it opens Panko. */
 class PankoWidget : GlanceAppWidget() {

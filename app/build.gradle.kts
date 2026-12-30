@@ -109,4 +109,6 @@ dependencies {
     // Android 14 as Robolectric 4.12 wants it (the tests say @Config(sdk = [34])); change it together with either
     robolectricAndroid("org.robolectric:android-all-instrumented:14-robolectric-10818077-i6") { isTransitive = false }
     testImplementation("androidx.test:core:1.5.0")
+    testImplementation(bom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
 }

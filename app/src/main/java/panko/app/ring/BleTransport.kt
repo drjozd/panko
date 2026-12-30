@@ -47,13 +47,14 @@ class BleTransport(
     private val adapter: BluetoothAdapter? get() = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
 
     override var failedPermanently = false; private set
+    override var serviceMissing = false; private set
     /** In the background (autoConnect) phase a dropped link is re-armed inside the Bluetooth stack, so getting the
      *  ring back needs no timer on our side: the phone can sleep (Doze) and still reconnect when the ring returns. */
     private var autoMode = false
 
     override fun connect(address: String, autoConnect: Boolean) {
         close()
-        failedPermanently = false
+        failedPermanently = false; serviceMissing = false
         autoMode = autoConnect
         val a = adapter ?: run { setState(RingTransport.State.DISCONNECTED, "Bluetooth unavailable"); return }
         if (!a.isEnabled) { setState(RingTransport.State.DISCONNECTED, "Bluetooth is off"); return }
@@ -88,6 +89,14 @@ class BleTransport(
         return try { gatt?.readRemoteRssi() == true } catch (_: SecurityException) { false }
     }
 
+    override fun fastLink(on: Boolean) {
+        if (state != RingTransport.State.READY || on == fast) return
+        val priority = if (on) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+        try { if (gatt?.requestConnectionPriority(priority) == true) fast = on } catch (_: SecurityException) {}
+    }
+    /** The link was last asked to be fast; a new connection starts on the normal one. */
+    private var fast = false
+
     private fun pump() {
         if (busy || queue.isEmpty()) return
         val g = gatt ?: return
@@ -100,7 +109,7 @@ class BleTransport(
         val ok = try {
             if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, p, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS
             else @Suppress("DEPRECATION") run { c.writeType = type; c.value = p; g.writeCharacteristic(c) }
-        } catch (e: SecurityException) { false }
+        } catch (e: Exception) { false }   // permission taken away, or the Bluetooth stack went down mid-call
         if (!ok) {
             // the stack is still busy with the previous write (or refused): put it back and retry shortly
             busy = false
@@ -128,6 +137,7 @@ class BleTransport(
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     setState(RingTransport.State.DISCOVERING, "Connected, discovering")
                     g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                    fast = false
                     handler.postDelayed({ if (g == gatt) g.discoverServices() }, 300)
                     // Android sometimes never answers discovery; don't sit in DISCOVERING forever
                     handler.postDelayed({
@@ -149,7 +159,7 @@ class BleTransport(
                 val w = svc?.getCharacteristic(WRITE)
                 val n = svc?.getCharacteristic(NOTIFY)
                 if (w == null || n == null) {
-                    autoMode = false; failedPermanently = true
+                    autoMode = false; failedPermanently = true; serviceMissing = true
                     drop(g, "This device has no 56ff ring service"); return@post
                 }
                 writeChar = w

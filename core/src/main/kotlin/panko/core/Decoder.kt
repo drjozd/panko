@@ -133,34 +133,6 @@ sealed class RingEvent {
      */
     data class RestBlock(val status: Int, val seq: Long, val next: Long, val endUtc: Long, val rmssd: Int, val bpm: Int,
                          val breathsX4: Int, val oddPct: Int, val oxygen: Int, val steady: Boolean, val moved: Boolean) : RingEvent()
-    /**
-     * 06 03 (Panko firmware 1.214, ring spells): a move the ring's own detector found (firmware core/pk_flick.c, the twin
-     * of [FlickDetector]) while spells are armed (`ba 01 01`) and knock reports are on. [prim] 1 flick, 2 snap, 3 shake;
-     * [dir] and [pose] 0..5 = +x −x +y −y +z −z ([pose] is gravity 150 ms before the move); [strength] is the first
-     * lobe's peak in 1/16 g, [durMs] its length; [seq] counts the moves sent (wraps at 256).
-     */
-    data class Primitive(val prim: Int, val dir: Int, val strength: Int, val pose: Int, val durMs: Int, val seq: Int) : RingEvent() {
-        val strengthG: Double get() = strength / 16.0
-    }
-    /**
-     * BA (Panko firmware 1.214): the ring's spell state. [flags] bit 0 armed, 1 reading 100 a second, 2 recorder on,
-     * 3 knock reports on, 4 a burst being sent. [events]/[rejects] since armed, [knocksClaimed] knocks dropped as a move's
-     * jolt, [overruns] accelerometer FIFO overruns, [walkDrops] moves not sent while steps were counted.
-     */
-    data class SpellState(val flags: Int, val hz: Int, val aMinMg: Int, val jMinMg: Int, val domX10: Int, val events: Int,
-                          val rejects: Int, val knocksClaimed: Int, val overruns: Int, val walkDrops: Int, val seq: Int,
-                          val burst: Int) : RingEvent() {
-        val armed: Boolean get() = flags and 1 != 0
-    }
-    /**
-     * BB ff (Panko firmware 1.214): a recorder burst begins. [count] readings at [hz] follow in [MotionBurst] packets;
-     * [prim] is what the detector made of the group that set it off (1–3 a move, 4 a knock's jolt, 5 turned down,
-     * 0 asked for with `ba 03 02`), with that move's [dir], [strength] (1/16 g), [pose], [durMs] and [lobes].
-     */
-    data class MotionBurstStart(val id: Int, val hz: Int, val count: Int, val prim: Int, val dir: Int, val strength: Int,
-                                val pose: Int, val durMs: Int, val lobes: Int) : RingEvent()
-    /** BB (Panko firmware 1.214): readings [first].. of burst [id], in g (the ring sends 1/16 g). */
-    data class MotionBurst(val id: Int, val first: Int, val samples: List<Vec3>) : RingEvent()
     /** Anything else; kept raw so nothing the ring says is ever lost. */
     data class Unknown(val cmd: Int) : RingEvent()
 }
@@ -176,8 +148,7 @@ object Decoder {
                 0x01 -> RingEvent.TimeSyncAck(clock.toUtc(Bytes.u32(p, 1)))
                 0x03, 0x13 -> RingEvent.Activity(clock.toUtc(Bytes.u32(p, 1)), Bytes.u32(p, 5).toInt(),
                     Bytes.u32(p, 9).toInt(), Bytes.u32(p, 13).toInt(), cmd == 0x13)
-                0x06 -> if (Bytes.u8(p, 1) == 3 && p.size >= 8) RingEvent.Primitive(Bytes.u8(p, 2), Bytes.u8(p, 3),
-                    Bytes.u8(p, 4), Bytes.u8(p, 5), Bytes.u8(p, 6) * 4, Bytes.u8(p, 7)) else RingEvent.RingAction(Bytes.u8(p, 1))
+                0x06 -> RingEvent.RingAction(Bytes.u8(p, 1))
                 0x0b -> RingEvent.Battery(Bytes.u8(p, 1), Bytes.u8(p, 2) == 1)
                 0x0c -> RingEvent.DeviceInfo(Bytes.u16(p, 1),
                     (3..8).joinToString(":") { "%02X".format(Bytes.u8(p, it)) },
@@ -229,18 +200,6 @@ object Decoder {
                         Bytes.u8(p, 10), Bytes.u8(p, 11), Bytes.u8(p, 12), Bytes.u8(p, 13),
                         if (flags and 0x02 != 0) Oxygen.percent(Bytes.u8(p, 14)) else 0, flags and 0x01 != 0, flags and 0x04 != 0)
                 } else RingEvent.Unknown(cmd)
-                0xba -> if (p.size >= 20) RingEvent.SpellState(Bytes.u8(p, 1), Bytes.u8(p, 2), Bytes.u16(p, 3), Bytes.u16(p, 5),
-                    Bytes.u8(p, 7), Bytes.u16(p, 8), Bytes.u16(p, 10), Bytes.u16(p, 12), Bytes.u16(p, 14), Bytes.u16(p, 16),
-                    Bytes.u8(p, 18), Bytes.u8(p, 19)) else RingEvent.Unknown(cmd)
-                0xbb -> if (p.size < 4) RingEvent.Unknown(cmd)
-                    else if (Bytes.u8(p, 2) == 0xff) RingEvent.MotionBurstStart(Bytes.u8(p, 1), Bytes.u8(p, 3), Bytes.u8(p, 4),
-                        Bytes.u8(p, 5), Bytes.u8(p, 6), Bytes.u8(p, 7), Bytes.u8(p, 8), Bytes.u8(p, 9) * 4, Bytes.u8(p, 10))
-                    else {
-                        val n = minOf(Bytes.u8(p, 3), 5, (p.size - 4) / 3)
-                        RingEvent.MotionBurst(Bytes.u8(p, 1), Bytes.u8(p, 2), List(n) { k ->
-                            Vec3(p[4 + 3 * k] / 16.0, p[5 + 3 * k] / 16.0, p[6 + 3 * k] / 16.0)
-                        })
-                    }
                 else -> RingEvent.Unknown(cmd)
             }
         } catch (e: RuntimeException) {

@@ -98,9 +98,27 @@ class Insights(
         if (containsKey(key)) this[key] else compute().also { this[key] = it }
 
     fun summary(date: LocalDate): NightSummary? = summaries.cached(date) {
-        night(date).nightOrNull?.let { n -> NightSummary.of(n, panko.core.NightWake.clean(store.minutes(MinuteKind.HEART_RATE, n.onsetUtc, n.wakeUtc), upSpans(date)), nightVitals(date)) }
+        night(date).nightOrNull?.let { n ->
+            val hr = store.minutes(MinuteKind.HEART_RATE, n.onsetUtc, n.wakeUtc)
+            // with the times you were up: a median over an hour rides over them, and leaving them out would look like an unworn ring
+            curves[date] = panko.core.DayShape.curve(n.onsetUtc, n.wakeUtc, hr)
+            NightSummary.of(n, panko.core.NightWake.clean(hr, upSpans(date)), nightVitals(date))
+        }
     }
 
+    /** The heart through each night in [summaries], for the ring's shape: from the same readings, so they're read once. */
+    private val curves = HashMap<LocalDate, List<Double?>>()
+
+    /** What [today] has made of the ring so far ([panko.core.DayShape]). */
+    private fun dayShape(activity: ActivityCard): panko.core.DayShape.Shape {
+        summary(today)
+        val n = night(today).nightOrNull
+        val before = (1L..30L).mapNotNull { d -> today.minusDays(d).let { summary(it); curves[it] } }
+        val (heart, delta) = curves[today]?.let { panko.core.DayShape.heart(it, before) } ?: (panko.core.DayShape.none to null)
+        val now = Instant.ofEpochSecond(nowUtc).atZone(zone)
+        return panko.core.DayShape.Shape(n?.let { panko.core.DayShape.sleep(it.asleepMin, settings.sleepNeedMin, it.stages) } ?: panko.core.DayShape.none, heart,
+            panko.core.DayShape.steps(activity.steps, activity.goal.takeUnless { activity.resting }, activity.hourly, now.hour + now.minute / 60f), delta)
+    }
 
     /**
      * When you were up in the night ending on [date] ([panko.core.NightWake]): readings in and just after these are
@@ -160,7 +178,7 @@ class Insights(
         val activity = activityCard(today, liveSteps, liveMetres, liveKcal)
         val ready = readyCard()
         val sleep = when (val r = night(today)) {
-            is SleepScorer.Result.Scored -> SleepCard.Night(Score.sleep(r.night.score), r.night.asleepMin, r.night.onsetUtc, r.night.wakeUtc, r.night.stages)
+            is SleepScorer.Result.Scored -> SleepCard.Night(Score.sleep(r.night.score), r.night.asleepMin, r.night.onsetUtc, r.night.wakeUtc, r.night.stages, settings.sleepNeedMin)
             is SleepScorer.Result.Rejected -> SleepCard.None(r.reason.message)
         }
         val tags = store.tags(today, today)
@@ -176,7 +194,7 @@ class Insights(
         val advice = try { dailyAdvice(activity) } catch (_: Exception) { null }
         return TodayState(today, ready, sleep, activity, heartCard(nights), insight(ready, nights, bodySignals(today)) ?: advice?.line, bedtime, tags, suggestions,
             Naps.find(today, zone, steps, hr, store.minutes(MinuteKind.MOTION, dayStart(today), nowUtc), napFromH, napToH), restCard(), advice,
-            panko.core.ReadinessTuning.Tuning.decode(settings.readinessTuning))
+            panko.core.ReadinessTuning.Tuning.decode(settings.readinessTuning), dayShape(activity))
     }
 
     /** Ready tuned to how you feel ([panko.core.ReadinessTuning]); null = plain Ready. */
@@ -323,13 +341,16 @@ class Insights(
     }
 
     private fun heartCard(nights: List<NightSummary>): HeartCard {
-        val today = store.minutes(MinuteKind.HEART_RATE, dayStart(this.today), nowUtc + 60).entries.sortedBy { it.key }.map { it.key to it.value }
+        val day = heartDay(this.today)
+        val today = store.minutes(MinuteKind.HEART_RATE, dayStart(this.today), nowUtc + 60).entries.map { it.key to it.value }
+        val spots = store.readings(ReadingKind.HEART_RATE_SPOT, dayStart(this.today), nowUtc + 60).map { it.v1 }
         val spot = store.latest(ReadingKind.HEART_RATE_SPOT)
-        val latest = listOfNotNull(today.lastOrNull(), spot?.let { it.utc to it.v1 }).maxByOrNull { it.first }
+        val latest = listOfNotNull(today.maxByOrNull { it.first }, spot?.let { it.utc to it.v1 }).maxByOrNull { it.first }
         val spo2 = store.latest(ReadingKind.SPO2)
         val resting = nights.firstOrNull { it.date == this.today }?.restingHr
         val range = UsualRange.of(nights.filter { it.date < this.today }.mapNotNull { it.restingHr?.toDouble() })
-        return HeartCard(latest?.second, latest?.first, resting, range, today, spo2?.v1, spo2?.utc)
+        return HeartCard(latest?.second, latest?.first, resting, range,
+            (day.shown.map { it.second } + spots).minOrNull(), (day.shown.map { it.second } + spots).maxOrNull(), spo2?.v1, spo2?.utc)
     }
 
     // ---- sleep -------------------------------------------------------------------------------
@@ -525,24 +546,38 @@ class Insights(
 
     // ---- heart -------------------------------------------------------------------------------
 
+    /** The chart and the day's lowest, average and highest: without readings a moving hand made up ([HeartFilter]). */
+    private fun heartDay(date: LocalDate): HeartFilter.Cleaned {
+        val from = dayStart(date); val to = dayStart(date.plusDays(1))
+        return HeartFilter.clean(store.minutes(MinuteKind.HEART_RATE, from, to), store.minutes(MinuteKind.STEPS, from - 600, to + 600),
+            store.minutes(MinuteKind.HEART_QUALITY, from, to))
+    }
+
     fun heartState(date: LocalDate, livePercent: Int?, charging: Boolean): HeartState {
         val from = dayStart(date); val to = dayStart(date.plusDays(1))
-        // the chart and the day's lowest, average and highest: without readings a moving hand made up (HeartFilter)
-        val mins = HeartFilter.clean(store.minutes(MinuteKind.HEART_RATE, from, to), store.minutes(MinuteKind.STEPS, from - 600, to + 600),
-            store.minutes(MinuteKind.HEART_QUALITY, from, to)).shown
+        val cleaned = heartDay(date)
+        val mins = cleaned.shown
         val spots = store.readings(ReadingKind.HEART_RATE_SPOT, from, to).map { it.utc to it.v1 }.sortedBy { it.first }
         val all = mins.map { it.second } + spots.map { it.second }
         val trend = (29 downTo 0).map { d -> val day = date.minusDays(d.toLong()); day to summary(day)?.restingHr }
         val range = UsualRange.of(summaries(date.minusDays(1), 90).mapNotNull { it.restingHr?.toDouble() })
         val spo2 = store.readings(ReadingKind.SPO2, from, to).map { it.utc to it.v1 }.sortedBy { it.first }
         val calm = tension(date)
+        // activities keep their own figures: their heart rate comes from another method, still being proven
+        val activities = store.workouts(from, to).map { w ->
+            val sum = w.summary
+            HeartActivity(w.kind.label, w.startUtc, w.endUtc, panko.core.Workout.perMinute(w).filter { it.first in from until to }, sum.avg, sum.max,
+                stream = w.kind.name == "DAY" || w.kind.name == "CONTINUOUS")
+        }
         return HeartState(date, from, mins, spots, all.minOrNull(), if (all.isEmpty()) null else all.average().toInt(), all.maxOrNull(),
             summary(date)?.restingHr, trend, range, spo2, settings.heartRateProfile, batteryOutlook(livePercent, charging), temperatureDay(date),
             bodySignals(date), calm.first, calm.second, CardioFitness.assess(date, summaries(date, 57), settings.age),
             energy = if (date == today) energy() else null, hrvStatus = hrvStatus(date),
             nightDip = panko.core.NightDip.trend(date, (0L until 30L).mapNotNull { nightDip(date.minusDays(it)) }), yours = yourReadings(),
             feel = if (date == today) try { feelState() } catch (_: Exception) { null } else null,
-            notWorn = try { store.notWorn(from, to) } catch (_: Exception) { emptyList() })
+            notWorn = try { store.notWorn(from, to) } catch (_: Exception) { emptyList() }, moving = cleaned.moving,
+            activities = activities,
+            phoneMoving = store.readings(ReadingKind.HEART_RATE_MOVING, from, to, limit = 2000).map { it.utc to it.v1 }.sortedBy { it.first }, spikes = cleaned.hidden.count { it.value == HeartFilter.Reason.SPIKE })
     }
 
     /**

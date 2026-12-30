@@ -25,6 +25,9 @@ import panko.core.ChargeTracker
 import panko.core.SyncLedger
 import panko.core.SyncPlanner
 import panko.core.Vec3
+import panko.core.Workout
+import panko.core.BeliefHeart
+import panko.core.WorkoutHeart
 import panko.core.inWindow
 import java.time.Instant
 import java.time.LocalDate
@@ -34,6 +37,10 @@ import java.time.ZoneId
 interface SessionPrefs {
     var ringAddress: String?
     var ringName: String?
+    /** Address of the chosen ring once it has connected and answered as a ring; null until then. */
+    var provenRing: String?
+    /** [panko.core.LinkDrops.encode]: when the chosen ring lately dropped its link and came straight back. */
+    var linkDrops: String?
     var keepConnected: Boolean
     val demoRing: Boolean
     val ageOrDefault: Int
@@ -44,6 +51,10 @@ interface SessionPrefs {
     val autoHrEnabled: Boolean
     var heartRateProfile: HeartRateProfile
     val batteryGuard: Boolean
+    /** Continuous reading: outside the night hours the heart rate is streamed all the time instead of read once in a while. */
+    val continuousHeart: Boolean get() = false
+    /** Trial: while the hand moves during one of the ring's own periodic readings, the phone works a heart rate out of its raw signal. */
+    val movingReadings: Boolean get() = false
     val nightStartMin: Int
     val nightEndMin: Int
     val nudgesOn: Boolean
@@ -78,6 +89,7 @@ interface SessionStore : panko.app.data.HealthStore {
     fun putMinutes(kind: MinuteKind, values: List<Pair<Long, Int>>)
     fun putReading(kind: ReadingKind, tUtc: Long, v1: Int, v2: Int? = null, v3: Int? = null, note: String? = null)
     fun putDaily(day: LocalDate, tUtc: Long, totals: DailyTotals)
+    fun putWorkout(w: panko.core.Workout.Record) {}
     fun prune(keepDays: Int)
 }
 
@@ -112,10 +124,6 @@ interface SessionHost {
 interface SensorHooks {
     fun onSensor(ev: RingEvent.Sensor, t: Long) {}
     fun onClench(t: Long) {}
-    /** A move found by the ring itself (06 03, Panko firmware 1.214+). */
-    fun onPrimitive(ev: RingEvent.Primitive, t: Long) {}
-    /** The ring's spell state (BA reply, Panko firmware 1.214+). */
-    fun onSpellState(ev: RingEvent.SpellState, t: Long) {}
     fun onDisconnected() {}
     fun stop() {}
     fun update() {}
@@ -123,6 +131,8 @@ interface SensorHooks {
     var pulse: Boolean get() = false; set(_) {}
     /** Raw pulse frames alone, for the live line beside a manual heart-rate reading: no accelerometer stream with them. */
     var pulseLine: Boolean get() = false; set(_) {}
+    /** Raw pulse frames alone, left on between readings so the ring's own periodic readings can be heard ([RingSession.listenTick]). */
+    var pulseListen: Boolean get() = false; set(_) {}
     fun everyMinute() {}
     /** Knock reports on; the first command on every connect. */
     fun knockReportsOn() {}
@@ -152,6 +162,12 @@ class RingSession(
         /** A chip temperature older than this says nothing about whether the ring is on a finger now. */
         const val NUDGE_TEMP_FRESH_S = 20 * 60L
         const val SYNC_EVERY_MS = 30 * 60_000L
+        /** Firmware numbers from here on are Panko's own (stock ones are V1xx). */
+        const val PANKO_FIRMWARE_FROM = 200
+        /** A pass skips today's heart rate only if another pass streamed it this recently. */
+        const val TODAY_HR_FRESH_MS = 2 * 60_000L
+        /** Opening the app starts a pass unless one started this recently. */
+        const val OPEN_SYNC_MIN_GAP_MS = 5 * 60_000L
         /** Silent passes in a row before Today says history is missing. */
         const val SILENT_PASSES_TO_WARN = 5
         /** Passes this soon after midnight don't mark days done. */
@@ -166,6 +182,20 @@ class RingSession(
         const val HOLD_MAX_MS = 60_000L
         /** How often a pulse recording re-posts the heart-rate request, well inside the firmware's 22 s. */
         const val PULSE_KEEP_MS = 15_000L
+        /** A workout left running ends itself after this long: the ring's light is on throughout. */
+        const val WORKOUT_MAX_MS = 3 * 3_600_000L
+        const val DAY_MAX_MS = 24 * 3_600_000L
+        const val BELIEF_LOG_MS = 10_000L
+        /** Continuous reading is saved, and the stream stopped for a history sync, this often. */
+        const val CONTINUOUS_CHUNK_MS = 30 * 60_000L
+        const val CONTINUOUS_RETRY_MS = 30_000L
+        /** A periodic reading being listened to is over once its frames have stopped this long. */
+        const val LISTEN_END_MS = 3_000L
+        /** Shorter than this and the method has not had the signal long enough to be believed. */
+        const val LISTEN_MIN_MS = 15_000L
+        /** Spread of the acceleration's size over the reading from which the hand counts as moving (g). */
+        const val LISTEN_MOVING_G = 0.03
+        const val WORKOUT_RETRY_MS = 5_000L
         const val LOW_BATTERY = 15
         const val BATTERY_LOG_EVERY_S = 15 * 60L
         const val CONNECT_SETTLE_MS = 1_500L
@@ -175,6 +205,8 @@ class RingSession(
         const val REST_FETCH_QUIET_MS = 8_000L
         /** Rest blocks older than this, or dated ahead of the phone, were written before the ring's clock was set. */
         const val REST_BLOCK_MAX_AGE_S = 30 * 86_400L
+        /** The same error is written to the event log at most this often. */
+        const val ERROR_REPEAT_MS = 60_000L
     }
 
     val link: RingTransport = transport(this)
@@ -240,28 +272,48 @@ class RingSession(
         prefs.syncLedger = null
         prefs.restNextSeq = 0
         restFetchAtMs = 0
+        if (fastLink) { fastLink = false; link.fastLink(false) }
         publish { it.copy(syncing = false, dataVersion = it.dataVersion + 1) }
     }
 
     fun start() {
-        publish { it.copy(serviceError = null, lastSyncUtc = prefs.lastSyncUtc, lastHistoryUtc = prefs.lastHistoryUtc, docked = charge.state == ChargeTracker.State.DOCKED) }
+        publish { it.copy(serviceError = null, lastSyncUtc = prefs.lastSyncUtc, lastHistoryUtc = prefs.lastHistoryUtc, docked = charge.state == ChargeTracker.State.DOCKED, quickDrops = drops.recent(nowUtc())) }
         connectIfWanted()
     }
 
     fun connectTo(address: String, name: String?) {
+        if (address != prefs.ringAddress) { prefs.provenRing = null; forgetDrops() }
         prefs.ringAddress = address; prefs.ringName = name; prefs.keepConnected = true
         reconnect.reset(); cancelReconnect()
         store.log("Connecting to ${name ?: address}")
-        link.connect(address, false)
+        open(address, false)
     }
 
     fun disconnect() { prefs.keepConnected = false; cancelReconnect(); sensors.stop(); link.close() }
 
     fun reconnectNow() { prefs.keepConnected = true; connectIfWanted(force = true) }
 
-    fun forget() { prefs.keepConnected = false; cancelReconnect(); link.close(); prefs.ringAddress = null; prefs.ringName = null }
+    fun forget() { prefs.keepConnected = false; cancelReconnect(); link.close(); prefs.ringAddress = null; prefs.ringName = null; prefs.provenRing = null; forgetDrops() }
 
-    fun syncNow(days: Int = 1) = startSync(SyncPlanner.planAll((0..days.coerceIn(0, SyncPlanner.MAX_OFFSET)).toList()), manual = true)
+    /**
+     * A pass you asked for. The Sync buttons ([days] up to 1) fetch what's new: today, plus any past day not yet
+     * complete. More [days] asks for every one of them in full, whatever is already stored: on a worn ring with a
+     * week of readings that takes most of a minute, so no button does it any more.
+     */
+    fun syncNow(days: Int = 1) = startSync(
+        if (days <= 1) plannedDays(todayHr = true) else SyncPlanner.planAll((0..days.coerceIn(0, SyncPlanner.MAX_OFFSET)).toList()), manual = true)
+
+    /**
+     * The app was just opened: fetch what's new now instead of waiting for the half-hourly pass, so the screens don't
+     * show data up to half an hour old. Nothing happens if a pass started in the last [OPEN_SYNC_MIN_GAP_MS] (opening
+     * the app again and again must not keep the ring busy), or if the ring is away, busy or on its charger.
+     */
+    fun syncOnOpen() {
+        if (link.state != RingTransport.State.READY || settling || scheduler.syncing || scheduler.spot != null || live.value.onCharger) return
+        if (now() - lastSyncStart < OPEN_SYNC_MIN_GAP_MS) return
+        store.log("App opened: fetching what's new")
+        startSync(plannedDays(todayHr = true))
+    }
 
     fun send(p: ByteArray) = tx(p)
 
@@ -288,8 +340,14 @@ class RingSession(
      * event log gets a summary. Calling it again while it runs stops it. For studying the signal, not a feature yet.
      */
     fun recordPulse(minutes: Int = 5) {
+        if (workout != null) { store.log("Pulse recording not started: a workout is running"); return }
         if (pulseRecording) { pulseUntilMs = 0; finishSpot(); return }
-        val version = live.value.firmware?.filter(Char::isDigit)?.takeLast(3)?.toIntOrNull() ?: 0
+        startRecording(minutes.coerceIn(1, 30) * 60_000L, "Pulse recording")?.let { store.log("Pulse recording not started: $it") }
+    }
+
+    /** Starts the raw pulse and accelerometer streams with a live reading for [forMs]. Returns why not, or null once started. */
+    private fun startRecording(forMs: Long, what: String): String? {
+        val version = firmwareNumber()
         val why = when {
             link.state != RingTransport.State.READY -> "the ring isn't connected"
             version < 124 -> "it needs firmware V124 (this ring has V$version)"
@@ -297,18 +355,214 @@ class RingSession(
             scheduler.spot != null || scheduler.syncing -> "the ring is busy; try again in a moment"
             else -> null
         }
-        if (why != null) { store.log("Pulse recording not started: $why"); return }
+        if (why != null) return why
         pulseRecording = true; pulseFrames = 0; pulsePackets = 0; pulseFirstMs = 0; pulseLastMs = 0; pulseGaps = 0; pulseExpectLeft = 0
-        pulseUntilMs = now() + minutes.coerceIn(1, 30) * 60_000L; pulseSegments = 1; pulseSegmentStart = now(); pulseKeepMs = now()
+        pulseUntilMs = now() + forMs; pulseSegments = 1; pulseSegmentStart = now(); pulseKeepMs = now()
         wallAnchorMs = clock.utc() * 1000 - clock.elapsedMs() // in step with the phone's clock as it is now
         sensors.pulse = true; sensors.update()
         // The ring's own per-minute reading restarts the sensor twice a minute (seen 24 Nov: a bogus sample and half a
         // second lost each time). Off for the recording; finishSpot puts the schedule back.
         tx(Commands.autoHeartRate(0, 0, 23, 59, false, 30)); prefs.lastSentHrInterval = 0
-        store.log("Pulse recording started (${minutes.coerceIn(1, 30)} min) t=${wallMs()}")
+        store.log("$what started (${forMs / 60_000} min) t=${wallMs()}")
         startSpot(SessionScheduler.Spot.HEART_RATE)
         publish { it.copy(spot = it.spot?.copy(message = pulseLeftMessage())) }
+        return null
     }
+
+    // ---- workout ---------------------------------------------------------------------------------------
+
+    private class WorkoutRun(val kind: Workout.Kind, val startUtc: Long, val startMs: Long, val untilMs: Long, val stepsAtStart: Int?) {
+        val heart = WorkoutHeart()
+        /** The learned method, run beside [heart] while it is being proven: shown and logged, not yet what is saved. */
+        // null if its model could not be read: the workout must not fail over a method still on trial
+        val belief: BeliefHeart? = runCatching { BeliefHeart() }.getOrNull()
+        var beliefNow: BeliefHeart.Estimate? = null
+        var beliefLogMs = 0L
+        val points = ArrayList<Workout.Point>()
+        var stopping = false
+        var retryMs = 0L
+        var ringBpm = 0
+        var lastPointS = -Workout.POINT_EVERY_S
+    }
+    private var workout: WorkoutRun? = null
+
+    /**
+     * Starts a workout: the raw pulse and the accelerometer stream on for as long as it runs (the pulse recorder's
+     * machinery, so every packet is in the packet log for study), and [WorkoutHeart] working the heart rate out of
+     * them on the phone once a second. A dropped link does not end it: recording picks up when the ring is back.
+     * It ends with [stopWorkout], after [WORKOUT_MAX_MS], or on the charger.
+     */
+    fun startWorkout(kind: Workout.Kind) {
+        // a whole-day recording runs up to a day and waits out a charge rather than ending on it
+        val maxMs = if (kind == Workout.Kind.DAY) DAY_MAX_MS else WORKOUT_MAX_MS
+        val quiet = kind == Workout.Kind.CONTINUOUS // starts itself: a refusal is tried again, not shown
+        workout?.let { cur ->
+            if (cur.kind != Workout.Kind.CONTINUOUS || quiet) return
+            // a workout started by hand takes over from continuous reading: that is saved, and the stream runs on
+            endWorkout("a workout was started")
+            if (pulseRecording) {
+                val w = WorkoutRun(kind, nowUtc(), now(), now() + maxMs, live.value.todaySteps)
+                pulseUntilMs = w.untilMs; workout = w
+                store.log("Workout (${kind.label}) started over continuous reading t=${wallMs()}")
+                publishWorkout(w, null)
+                return
+            }
+        }
+        if (pulseRecording) { if (!quiet) publishWorkoutRefusal(kind, "a pulse recording is running"); return }
+        val why = startRecording(maxMs, "Workout (${kind.label})")
+        if (why != null) { if (!quiet) { store.log("Workout not started: $why"); publishWorkoutRefusal(kind, why) }; return }
+        val w = WorkoutRun(kind, nowUtc(), now(), now() + maxMs, live.value.todaySteps)
+        workout = w
+        publishWorkout(w, null)
+    }
+
+    private fun publishWorkoutRefusal(kind: Workout.Kind, why: String) =
+        publish { it.copy(workout = LiveRing.Workout(kind, 0, running = false, recording = false, message = "Not started: $why.")) }
+
+    fun stopWorkout() {
+        val w = workout ?: return
+        w.stopping = true
+        if (pulseRecording) { pulseUntilMs = 0; finishSpot() } else endWorkout("stopped")
+    }
+
+    private fun publishWorkout(w: WorkoutRun, e: WorkoutHeart.Estimate?) = publish {
+        it.copy(workout = LiveRing.Workout(w.kind, w.startUtc, running = true, recording = pulseRecording, bpm = e?.bpm, held = e?.held == true,
+            moving = e?.moving == true, quality = e?.quality ?: 0f, ringBpm = w.ringBpm,
+            newBpm = w.beliefNow?.bpm, newSure = w.beliefNow?.sure == true, sun = w.beliefNow?.sun == true,
+            message = if (!pulseRecording) "Waiting for the ring…" else if (e?.bpm == null) "Looking for your pulse…" else ""))
+    }
+
+    private fun onWorkoutSample(w: WorkoutRun, light: Int, sample: Int) {
+        w.belief?.frame(sample, light, now())?.let { b ->
+            w.beliefNow = b
+            // continuous reading keeps what the learned method is sure of: the older tracker is sure too rarely to fill a day
+            if (w.kind == Workout.Kind.CONTINUOUS) b.bpm?.takeIf { b.sure }?.let { v ->
+                val s = ((now() - w.startMs) / 1000).toInt()
+                if (s - w.lastPointS >= Workout.POINT_EVERY_S) { w.lastPointS = s; w.points += Workout.Point(s, v, false) }
+            }
+            if (now() - w.beliefLogMs >= (if (w.kind == Workout.Kind.CONTINUOUS) 6 * BELIEF_LOG_MS else BELIEF_LOG_MS)) {
+                w.beliefLogMs = now()
+                store.log("New method: ${b.bpm ?: "-"} confidence ${"%.2f".format(java.util.Locale.ROOT, b.confidence)}${if (b.sun) " sun" else ""}; current: ${live.value.workout?.bpm ?: "-"}${if (live.value.workout?.held == true) " held" else ""}")
+            }
+        }
+        val e = w.heart.pulse(sample, now()) ?: return
+        val s = ((now() - w.startMs) / 1000).toInt()
+        val bpm = e.bpm
+        if (bpm != null && !(w.kind == Workout.Kind.CONTINUOUS && w.belief != null) && s - w.lastPointS >= Workout.POINT_EVERY_S) { w.lastPointS = s; w.points += Workout.Point(s, bpm, e.held) }
+        publishWorkout(w, e)
+    }
+
+    /** The recording under a workout ended ([why]). The workout itself ends if it was asked to, ran out, or the ring is charging. */
+    private fun onWorkoutRecordingEnded(why: String) {
+        val w = workout ?: return
+        if (w.stopping || now() >= w.untilMs || (live.value.onCharger && w.kind != Workout.Kind.DAY)) endWorkout(if (w.stopping) "stopped" else if (live.value.onCharger) "ring on its charger" else "time limit")
+        else { w.heart.reset(); w.belief?.reset(); w.beliefNow = null; w.retryMs = now(); store.log("Workout: recording $why; it picks up when the ring is ready"); publishWorkout(w, null) }
+    }
+
+    private fun endWorkout(why: String) {
+        val w = workout ?: return
+        workout = null
+        val steps = live.value.todaySteps?.let { end -> w.stepsAtStart?.let { (end - it).coerceAtLeast(0) } } ?: 0
+        val rec = Workout.Record(kind = w.kind, startUtc = w.startUtc, endUtc = nowUtc(), points = w.points.toList(), steps = steps)
+        val sum = rec.summary
+        // under a minute with nothing measured is a mis-tap, not a workout
+        // (and a piece of continuous reading with nothing in it is not worth a row)
+        if (if (w.kind == Workout.Kind.CONTINUOUS) sum.avg != null else rec.seconds >= 60 || sum.avg != null) guarded("saving the workout") { store.putWorkout(rec) }
+        store.log("Workout (${w.kind.label}) ended, $why: ${rec.seconds / 60} min, ${w.points.size} values, average ${sum.avg ?: "none"}, highest ${sum.max ?: "none"}")
+        publish { it.copy(workout = if (w.kind == Workout.Kind.CONTINUOUS) null else LiveRing.Workout(w.kind, w.startUtc, running = false, recording = false, bpm = sum.avg, message = "Saved.")) }
+        host.historyUpdated()
+    }
+
+    /** A workout whose recording stopped (a dropped link, a reading the ring ended) starts it again once the ring is free. Runs on every tick. */
+    private fun workoutTick(t: Long) {
+        val w = workout ?: return
+        if (pulseRecording) return
+        if (t >= w.untilMs) { endWorkout("time limit"); return }
+        if (link.state != RingTransport.State.READY || settling || scheduler.syncing || scheduler.spot != null || t - w.retryMs < WORKOUT_RETRY_MS) return
+        w.retryMs = t
+        if (live.value.onCharger) { if (w.kind != Workout.Kind.DAY) endWorkout("ring on its charger"); return }
+        if (startRecording(w.untilMs - t, "Workout recording") == null) publishWorkout(w, null)
+    }
+
+    // ---- the ring's own periodic readings, heard on the phone ------------------------------------------
+
+    private class Listen {
+        val belief = BeliefHeart()
+        var active = false
+        var startMs = 0L
+        var lastMs = 0L
+        var est: BeliefHeart.Estimate? = null
+        var n = 0; var sum = 0.0; var sumSq = 0.0
+        /** Spread of the acceleration's size, in g: how much the hand moved. */
+        fun movement(): Double = if (n < 2) 0.0 else Math.sqrt((sumSq / n - (sum / n) * (sum / n)).coerceAtLeast(0.0))
+    }
+    private var listen: Listen? = null
+    private var listenFailed = false
+
+    /**
+     * Raw frames with no reading of the phone's own running: the ring is taking one of its periodic readings (the pulse
+     * bit is left on for this, [SensorHooks.pulseListen]). The learned method follows it from a cold start, with the
+     * accelerometer switched on beside it for as long as it lasts.
+     */
+    private fun onListenFrames(ev: RingEvent.PulseFrames, t: Long) {
+        if (listenFailed) return
+        val l = listen ?: runCatching { Listen() }.getOrNull()?.also { listen = it } ?: run { listenFailed = true; return }
+        if (!l.active) {
+            l.active = true; l.startMs = t; l.est = null; l.n = 0; l.sum = 0.0; l.sumSq = 0.0
+            l.belief.reset()
+            sensors.pulse = true; sensors.update()
+        }
+        l.lastMs = t
+        ev.frames.forEach { f -> l.belief.frame(f.second, f.first, t)?.let { l.est = it } }
+    }
+
+    /**
+     * Ends a reading that was listened to. The ring's own figure stands when the hand was still. When it moved, and the
+     * learned method is sure and no light reached the sensor, its value is kept as a reading of its own kind. Every one
+     * leaves a line in the event log, for comparing with a watch.
+     */
+    private fun listenTick(t: Long) {
+        if (sensors.pulseListen != prefs.movingReadings) { sensors.pulseListen = prefs.movingReadings; sensors.update() }
+        val l = listen?.takeIf { it.active } ?: return
+        val takenOver = pulseRecording || scheduler.spot != null
+        if (!takenOver && t - l.lastMs < LISTEN_END_MS && link.state == RingTransport.State.READY) return
+        l.active = false
+        if (!pulseRecording) { sensors.pulse = false; sensors.update() }
+        if (takenOver) return
+        val e = l.est
+        val ms = l.lastMs - l.startMs
+        if (ms < 5_000) return // the tail of a reading that just ended, not a reading
+        val moving = l.n >= 100 && l.movement() >= LISTEN_MOVING_G
+        val keep = ms >= LISTEN_MIN_MS && moving && e != null && e.sure && !e.sun
+        store.log("Periodic reading heard: ${ms / 1000} s, movement ${"%.2f".format(java.util.Locale.ROOT, l.movement())} g, new method ${e?.bpm ?: "-"}" +
+            " confidence ${"%.2f".format(java.util.Locale.ROOT, e?.confidence ?: 0f)}${if (e?.sun == true) " sun" else ""}; " +
+            (if (keep) "kept as a moving reading" else if (!moving) "hand still, the ring's own stands" else "not kept") + " t=${clock.utc() * 1000}")
+        if (keep) guarded("saving the reading") { store.putReading(ReadingKind.HEART_RATE_MOVING, nowUtc(), e!!.bpm!!) }
+    }
+
+    private var continuousTryMs = 0L
+
+    /**
+     * Continuous reading ([SessionPrefs.continuousHeart]): outside the night hours, off the charger and above a low
+     * battery, the stream is kept on as a workout of its own kind. Only the heart rate is kept, not the raw packets.
+     * Every [CONTINUOUS_CHUNK_MS] it is saved and stopped, which lets a waiting history sync through, and starts again.
+     */
+    private fun continuousTick(t: Long) {
+        val w = workout
+        val want = prefs.continuousHeart && !inNight() && (live.value.battery ?: 100) > LOW_BATTERY
+        if (w == null) {
+            if (!want || pulseRecording || t - continuousTryMs < CONTINUOUS_RETRY_MS) return
+            if (link.state != RingTransport.State.READY || settling || scheduler.syncing || scheduler.spot != null || live.value.onCharger) return
+            continuousTryMs = t
+            startWorkout(Workout.Kind.CONTINUOUS)
+        } else if (w.kind == Workout.Kind.CONTINUOUS && !w.stopping && (!want || t - w.startMs >= CONTINUOUS_CHUNK_MS)) {
+            continuousTryMs = t
+            stopWorkout()
+        }
+    }
+
+    /** "This is what I am doing from now": a line in the event log, for labelling a whole-day recording afterwards. */
+    fun markActivity(label: String) = store.log("Activity mark: ${label.take(40)} t=${clock.utc() * 1000}")
 
     /** "I felt something now": a line in the event log on the packet log's clock. */
     fun markPulse() {
@@ -332,6 +586,7 @@ class RingSession(
 
     private fun pulseLeftMessage(): String {
         val left = ((pulseUntilMs - now()) / 1000).coerceAtLeast(0)
+        if (workout != null) return "A workout is running."
         return "Recording pulse… %d:%02d left. Keep your hand still.".format(left / 60, left % 60)
     }
 
@@ -360,7 +615,8 @@ class RingSession(
             while (line.size > panko.core.PulseLine.KEEP) line.removeFirst()
             if (t - lineSentMs >= 100) { lineSentMs = t; host.pulse(line.toIntArray()) }
         }
-        if (!pulseRecording) return
+        if (!pulseRecording) { if (scheduler.spot == null && prefs.movingReadings) onListenFrames(ev, t); return }
+        workout?.let { w -> ev.frames.forEach { onWorkoutSample(w, it.first, it.second) } }
         if (pulsePackets == 0) pulseFirstMs = t
         pulseLastMs = t
         // within a batch the countdown drops by two a packet; anything else that isn't a new batch is a lost packet
@@ -381,6 +637,7 @@ class RingSession(
             (if (s > 1) " over %.1f s (%.1f frames a second)".format(java.util.Locale.ROOT, s, pulseFrames / s) else "") +
             // a lost first packet or a whole lost batch can't be seen from the countdown, so this is a lower bound
             ", at least $pulseGaps broken ${if (pulseGaps == 1) "batch" else "batches"}")
+        onWorkoutRecordingEnded(why)
     }
 
     fun bluetoothOff() { if (!prefs.demoRing) { link.close(); publish { it.copy(linkDetail = "Bluetooth is off") } } }
@@ -417,6 +674,11 @@ class RingSession(
 
     // ---- connection --------------------------------------------------------------------------------
 
+    /** The link failed in a way retrying can't fix. A missing ring service doesn't count on a ring that has worked
+     *  before: a poor link can make service discovery come back incomplete, and giving up then strands the wearer. */
+    private val gaveUp: Boolean get() =
+        link.failedPermanently && !(link.serviceMissing && prefs.provenRing != null && prefs.provenRing == prefs.ringAddress)
+
     /** Connects if a ring is chosen and wanted. [force] starts over with quick attempts even if one is under way. */
     private fun connectIfWanted(force: Boolean = false) {
         if (held) return
@@ -424,17 +686,33 @@ class RingSession(
         val addr = if (prefs.demoRing) SimTransport.ADDRESS else prefs.ringAddress ?: run { publish { it.copy(linkDetail = "No ring chosen") }; return }
         if (!prefs.keepConnected) return
         // not a ring, a bad address, no permission: only the user choosing again can fix it
-        if (link.failedPermanently && !force) return
+        if (gaveUp && !force) return
         if (!force && link.state in setOf(RingTransport.State.CONNECTING, RingTransport.State.DISCOVERING, RingTransport.State.READY)) return
         if (!link.bluetoothOn) { publish { it.copy(linkDetail = "Bluetooth is off") }; return }
         val attempt = reconnect.next()
         attempt.announce?.let { store.log("$it: ${prefs.ringName ?: addr}") }
-        link.connect(addr, autoConnect = attempt.autoConnect)
+        open(addr, attempt.autoConnect)
     }
 
     /** A failure here (a full disk, a bug) is logged, never allowed to take the ring thread down. */
     private inline fun guarded(what: String, block: () -> Unit) {
-        try { block() } catch (e: Exception) { runCatching { store.log("Error in $what: ${e.javaClass.simpleName}: ${e.message}") } }
+        try { block() } catch (e: Exception) { logError("Error in $what: ${e.javaClass.simpleName}: ${e.message}") }
+    }
+
+    private var lastError = ""
+    private var lastErrorMs = 0L
+    private var errorsHeld = 0
+
+    /**
+     * An error for the event log. The same one again within a minute is counted, not written: a fault that repeats
+     * on every tick (four times a second) would otherwise bury everything else in the log.
+     */
+    private fun logError(line: String) {
+        val t = now()
+        if (line == lastError && t - lastErrorMs < ERROR_REPEAT_MS) { errorsHeld++; return }
+        val again = if (errorsHeld > 0 && line == lastError) " ($errorsHeld more like it in the last minute)" else ""
+        lastError = line; lastErrorMs = t; errorsHeld = 0
+        runCatching { store.log(line + again) }
     }
 
     override fun onState(state: RingTransport.State, detail: String) = guarded("link state") { onStateInner(state, detail) }
@@ -445,17 +723,23 @@ class RingSession(
         publish { it.copy(link = state, linkDetail = detail) }
         val lost = was == RingTransport.State.READY && state != RingTransport.State.READY
         if (lost) flushTotals() // don't leave the last step total unwritten while the ring is away
+        // a drop nobody asked for: the app closing the link (IDLE), a ring update or Bluetooth going off don't count
+        if (lost) {
+            if (state != RingTransport.State.IDLE && !opening && !held && prefs.keepConnected && link.bluetoothOn && !prefs.demoRing) drops.onLost(nowUtc())
+            else drops.forgetLoss()
+        }
         if (lost || state == RingTransport.State.DISCONNECTED || state == RingTransport.State.IDLE) {
             endPulseRecording("cut short by a disconnect")
             if (line.isNotEmpty()) { line.clear(); host.pulse(IntArray(0)) }
             pager.cancel(); sensors.onDisconnected(); scheduler.reset(); deferred.clear()
+            fastLink = false // the next connection starts on the normal link
             publish { s -> s.copy(syncing = false, streaming = false, sensorHz = 0.0,
                 spot = s.spot?.takeIf { !it.running } ?: s.spot?.copy(running = false, message = "Interrupted")) }
             if (lost) store.log("Disconnected: $detail")
         }
         if (state == RingTransport.State.DISCONNECTED && prefs.keepConnected && link.bluetoothOn) when {
             // retrying can't fix these: say so and wait for the user
-            link.failedPermanently -> { cancelReconnect(); publish { it.copy(linkDetail = "$detail. Choose the ring again.") } }
+            gaveUp -> { cancelReconnect(); publish { it.copy(linkDetail = "$detail. Choose the ring again.") } }
             // the ring just walked out of range: hand straight over to the Bluetooth stack's background wait,
             // which needs no timer of ours (timers stall while the phone dozes)
             was == RingTransport.State.READY -> {
@@ -466,6 +750,16 @@ class RingSession(
         }
         statusChanged()
     }
+
+    /** Quick losses of the link to the chosen ring, for the "drops often" note on the Ring page. */
+    private val drops = panko.core.LinkDrops.decode(prefs.linkDrops)
+    /** True while the session itself starts a connection: a link it replaces that way was not dropped by the ring. */
+    private var opening = false
+    private fun open(address: String, autoConnect: Boolean) {
+        opening = true
+        try { link.connect(address, autoConnect) } finally { opening = false }
+    }
+    private fun forgetDrops() { drops.clear(); prefs.linkDrops = null; publish { it.copy(quickDrops = 0) } }
 
     /** One pending reconnect at a time: a newer request (or a connection) cancels the older one. */
     private var reconnectToken = 0
@@ -486,7 +780,10 @@ class RingSession(
 
     private fun onReadyInner() {
         reconnect.reset(); cancelReconnect()
+        if (!prefs.demoRing && link.address != null && link.address == prefs.ringAddress) prefs.provenRing = link.address
         store.log("Connected to ${prefs.ringName ?: link.address}")
+        if (drops.onBack(nowUtc())) prefs.linkDrops = drops.encode()
+        publish { it.copy(quickDrops = drops.recent(nowUtc())) }
         lastSyncStart = now()
         settling = true; host.wantFastTick()
         sensors.knockReportsOn()   // must be the very first command: see SensorController.update
@@ -513,14 +810,23 @@ class RingSession(
         prefs.lastSentHrInterval = -1
         checkHrSchedule()
         // let the ring answer the connect burst first, then fetch every day since history was last complete
-        host.schedule(CONNECT_SETTLE_MS) { guarded("first sync") { settling = false; startSync(plannedDays()) } }
+        host.schedule(CONNECT_SETTLE_MS) { guarded("first sync") {
+            settling = false
+            // a workout waiting on this link gets it first: every sync after a dropped link cost it 15 s or more
+            // of recording (seen 29 Dec, twice in five minutes). The history is fetched once the workout ends.
+            if (workout != null) store.log("Sync put off: a workout is recording") else startSync(plannedDays())
+        } }
         sensors.update()
     }
 
     /** Day offsets count in the ring's own calendar: its zone until a pending clock change is applied. */
-    private fun plannedDays() = SyncPlanner.plan(SyncPlanner.date(nowUtc(), ringZone()), SyncLedger.decode(prefs.syncLedger),
-        // a quick retry pass right after one that streamed today's heart rate doesn't stream it again
-        todayHr = now() - lastTodayHrMs > SYNC_EVERY_MS / 2)
+    private fun plannedDays(
+        // a quick retry pass right after one that streamed today's heart rate doesn't stream it again; any later pass
+        // does, so the newest reading on screen is never much older than the last sync
+        todayHr: Boolean = now() - lastTodayHrMs > TODAY_HR_FRESH_MS,
+    ) = SyncPlanner.plan(SyncPlanner.date(nowUtc(), ringZone()), SyncLedger.decode(prefs.syncLedger), todayHr)
+        // on its charger the ring answers no step or sleep requests at all: asking 8 times only wastes 20 seconds
+        .map { if (live.value.onCharger) it.copy(stepTries = 1) else it }
 
     private fun ringZone() = if (clockChangePending) ringClock.zone else zone
 
@@ -592,7 +898,7 @@ class RingSession(
 
     override fun onPacket(p: ByteArray) {
         // one bad packet (or a full disk) must not take the ring thread down with it
-        try { receive(p) } catch (e: Exception) { store.log("Error handling ${Bytes.hex(p).take(4)}: ${e.javaClass.simpleName}: ${e.message}") }
+        try { receive(p) } catch (e: Exception) { logError("Error handling ${Bytes.hex(p).take(4)}: ${e.javaClass.simpleName}: ${e.message}") }
     }
 
     private fun receive(p: ByteArray) {
@@ -604,7 +910,9 @@ class RingSession(
         if (cmd == 0x03 || cmd == 0x13) lastActivityLogMin[cmd] = minute
         // sensor frames stay out of the log (up to 50 a second), except beside a pulse recording, where movement explains the signal
         // raw pulse frames are logged for a recording only: the live line of a manual reading is for looking at
-        if ((cmd != 0x50 || pulseRecording) && (cmd != 0xa1 || pulseRecording) && !noisy) logPacket("rx", p)
+        // (continuous reading keeps the heart rate only: a day of raw frames is some 9 MB an hour)
+        val keepRaw = pulseRecording && workout?.kind != Workout.Kind.CONTINUOUS
+        if ((cmd != 0x50 || keepRaw) && (cmd != 0xa1 || keepRaw) && !noisy) logPacket("rx", p)
         pager.onFrame(p, t)?.let { tx(it) }
         handle(Decoder.decode(p, ringClock), t)
     }
@@ -633,6 +941,7 @@ class RingSession(
             }
             is RingEvent.LiveHeartRate -> if (spotRunning(SessionScheduler.Spot.HEART_RATE) && ev.bpm in 30..220) {
                 spotBest = ev.bpm
+                workout?.ringBpm = ev.bpm
                 publish { it.copy(notWornAtUtc = 0, spot = it.spot?.copy(value = ev.bpm, message = if (pulseRecording) pulseLeftMessage() else "Measuring…")) }
             }
             is RingEvent.PulseFrames -> onPulse(ev)
@@ -669,9 +978,14 @@ class RingSession(
                 RingActions.FIND_PHONE -> { store.log("Ring asked to find the phone"); host.findPhone() }
                 else -> store.log("Ring action: ${RingActions.name(ev.code)}")
             }
-            is RingEvent.Sensor -> sensors.onSensor(ev, t)
-            is RingEvent.Primitive -> sensors.onPrimitive(ev, t)
-            is RingEvent.SpellState -> { sensors.onSpellState(ev, t); store.log("Ring spells: armed ${ev.armed}, ${ev.hz}/s, moves ${ev.events}, turned down ${ev.rejects}, knocks claimed ${ev.knocksClaimed}, overruns ${ev.overruns}, while walking ${ev.walkDrops}") }
+            is RingEvent.Sensor -> {
+                workout?.let { it.heart.accel(ev.ax, ev.ay, ev.az); it.belief?.accel(ev.ax, ev.ay, ev.az) }
+                listen?.takeIf { it.active }?.let { l ->
+                    l.belief.accel(ev.ax, ev.ay, ev.az)
+                    val g = Math.sqrt((ev.ax * ev.ax + ev.ay * ev.ay + ev.az * ev.az).toDouble()); l.n++; l.sum += g; l.sumSq += g * g
+                }
+                sensors.onSensor(ev, t)
+            }
             // a reading far outside a worn or resting ring is a glitch (or a firmware without A0 10)
             is RingEvent.ChipTemperature -> ev.celsius.takeIf { it in 10.0..50.0 }?.let { c ->
                 store.putMinutes(MinuteKind.TEMPERATURE, listOf(floorMin(nowUtc()) to Math.round(c * 100).toInt()))
@@ -833,13 +1147,19 @@ class RingSession(
     private fun finishSpot(notWorn: Boolean = false) {
         val kind = scheduler.spot ?: return
         holdSinceMs = 0L
-        val v = spotBest.takeIf { !notWorn }
+        // a workout's values are its own: the ring's last figure on a moving hand is not saved as a spot reading
+        val inWorkout = workout != null
+        val v = spotBest.takeIf { !notWorn && !inWorkout }
         endLine()
         endPulseRecording("finished")
-        if (kind == SessionScheduler.Spot.HEART_RATE) { tx(Commands.heartRateStop()); if (v != null) store.putReading(ReadingKind.HEART_RATE_SPOT, nowUtc(), v) }
-        else { tx(Commands.spo2Stop()); if (v != null) store.putReading(ReadingKind.SPO2, nowUtc(), v) }
+        tx(if (kind == SessionScheduler.Spot.HEART_RATE) Commands.heartRateStop() else Commands.spo2Stop())
+        // a reading that can't be saved must not leave the spot check open: it would time out again on every tick
+        if (v != null) guarded("saving the reading") {
+            store.putReading(if (kind == SessionScheduler.Spot.HEART_RATE) ReadingKind.HEART_RATE_SPOT else ReadingKind.SPO2, nowUtc(), v)
+        }
         publish { it.copy(spot = LiveRing.Spot(kind, false, v, when {
             notWorn -> "Not on your finger. Put the ring on and try again."
+            inWorkout -> ""
             v == null -> "No reading. Wear the ring snugly and keep still."
             else -> "Done"
         })) }
@@ -861,6 +1181,9 @@ class RingSession(
         }
     }
 
+    /** This pass asked for a fast link, to be given back when it ends (a dropped link starts on the normal one). */
+    private var fastLink = false
+
     private fun beginSync(days: List<HistoryPager.DayPlan>) {
         queuedPlan = null
         passStartUtc = nowUtc()
@@ -868,6 +1191,10 @@ class RingSession(
         tx(Commands.userProfile(prefs.ageOrDefault, prefs.male, prefs.heightOrDefault, prefs.weightOrDefault))
         lastSyncStart = now()
         tx(Commands.batteryRequest()) // before the stream starts, never during it
+        pager.endBlock = firmwareNumber() >= PANKO_FIRMWARE_FROM
+        // past days are the bulk of a pass: worth a fast link. Today alone is over in a few seconds on the normal one,
+        // and changing the link's speed twice for that only gives a weak link two more chances to drop
+        if (days.any { it.dayOffset > 0 }) { fastLink = true; link.fastLink(true) }
         val first = pager.startPlan(days, now())
         if (first == null) { scheduler.syncFinished(now())?.let(::beginSpot); return }
         publish { it.copy(syncing = true) }
@@ -877,7 +1204,24 @@ class RingSession(
         host.wantFastTick()
     }
 
+    /**
+     * A pass ended. Whatever happens to its bookkeeping (a full disk, a bug), the pass itself is always closed: a
+     * session left "syncing" would run the fast tick and hold the phone awake until the link next dropped.
+     */
     private fun onSyncFinished() {
+        if (fastLink) { fastLink = false; link.fastLink(false) }
+        var missing = live.value.historyMissing
+        guarded("sync bookkeeping") { missing = recordPass() }
+        guarded("sync follow-up") { flushDeferred() }
+        publish { s -> s.copy(syncing = false, dataVersion = s.dataVersion + 1, lastSyncUtc = prefs.lastSyncUtc, lastHistoryUtc = prefs.lastHistoryUtc, historyMissing = missing) }
+        scheduler.syncFinished(now())?.let(::beginSpot)
+        statusChanged()
+        // with rest blocks to fetch, "history is in" is said once they are (the morning note reads them)
+        if (!fetchRestBlocks()) host.historyUpdated()
+    }
+
+    /** Writes down what the pass that just ended brought. Returns whether Today should say history is missing. */
+    private fun recordPass(): Boolean {
         val reports = pager.reports
         val o = SyncPlanner.outcome(reports)
         store.log("Sync finished — ${o.summary}")
@@ -892,7 +1236,9 @@ class RingSession(
         // on the charger the ring answers no history requests at all (7 of 7 and every pass on 22 Nov): not a fault
         val charging = live.value.onCharger
         silentPasses = when (o.historyMissing) { true -> if (charging) silentPasses else silentPasses + 1; false -> 0; null -> silentPasses }
-        if (o.historyMissing == true) store.log(if (charging) "No step/sleep history while on the charger (normal)"
+        // (there each day is asked for once only, so the pass is short: see plannedDays)
+        val silentOnCharger = charging && reports.any { it.plannedSteps } && reports.none { it.stepsAnswered }
+        if (o.historyMissing == true || silentOnCharger) store.log(if (charging) "No step/sleep history while on the charger (normal)"
                                               else "No step/sleep history from the ring ($silentPasses passes in a row)")
         val complete = SyncPlanner.completeAfter(prefs.historyCompleteUtc, passStartUtc, reports, passZone, finishedUtc, ledger)
         if (complete != prefs.historyCompleteUtc) prefs.historyCompleteUtc = complete
@@ -905,13 +1251,7 @@ class RingSession(
         prefs.lastSyncUtc = nowUtc()
         // "synced" means today's history came in, not that a pass ran
         if (o.todayComplete) prefs.lastHistoryUtc = nowUtc()
-        flushDeferred()
-        val missing = when (o.historyMissing) { false -> false; else -> silentPasses >= SILENT_PASSES_TO_WARN }
-        publish { s -> s.copy(syncing = false, dataVersion = s.dataVersion + 1, lastSyncUtc = prefs.lastSyncUtc, lastHistoryUtc = prefs.lastHistoryUtc, historyMissing = missing) }
-        scheduler.syncFinished(now())?.let(::beginSpot)
-        statusChanged()
-        // with rest blocks to fetch, "history is in" is said once they are (the morning note reads them)
-        if (!fetchRestBlocks()) host.historyUpdated()
+        return when (o.historyMissing) { false -> false; else -> silentPasses >= SILENT_PASSES_TO_WARN }
     }
 
     // ---- rest blocks (Panko firmware 1.209+) --------------------------------------------------------
@@ -919,8 +1259,8 @@ class RingSession(
     private var restFetchAtMs = 0L
     private var restFetched = 0
 
-    /** The number after the V in "00010058V209". */
-    private fun firmwareNumber() = live.value.firmware?.substringAfterLast('V', "")?.toIntOrNull() ?: 0
+    /** The ring's firmware number, 0 before it has said. */
+    private fun firmwareNumber() = live.value.firmwareNumber ?: 0
 
     private fun restFetching() = restFetchAtMs != 0L
 
@@ -1041,53 +1381,72 @@ class RingSession(
 
     // ---- housekeeping --------------------------------------------------------------------------------
 
-    /** Runs timeouts and periodic work. Returns how long until it wants to run again. */
+    /**
+     * Runs timeouts and periodic work. Returns how long until it wants to run again. Each piece of work is guarded on
+     * its own, so one that fails (a full disk, a bug) is logged and the rest still run: a failed sync write must not
+     * stop the keep-alive, and a failed reminder check must not stop the heart-rate schedule.
+     */
     fun tick(): Long {
         val t = now()
-        try {
+        guarded("sync") {
             if (pager.running) pager.tick(t)?.let { tx(it) }
             if (scheduler.syncing && !pager.running) onSyncFinished()
-            if (restFetching() && t - restFetchAtMs >= REST_FETCH_QUIET_MS) endRestFetch() // no answer: the next pass picks it up
+        }
+        guarded("rest blocks") { if (restFetching() && t - restFetchAtMs >= REST_FETCH_QUIET_MS) endRestFetch() } // no answer: the next pass picks it up
+        guarded("clock change") {
             if (clockChangePending && !scheduler.syncing && !settling && link.state == RingTransport.State.READY) applyClockChange()
-            holdTick(t)
-            if (pulseRecording) {
-                // the recording's own clock ends it; nothing else is guaranteed to
-                if (t >= pulseUntilMs) finishSpot()
-                // The firmware ends a live reading 22 s after its request was last posted (0x07fc3b90). Posting it again
-                // re-stamps that time without restarting the sensor (0x07fc18f0 skips an unchanged request), so the
-                // signal runs on unbroken. Found by the 24 Nov firmware review; no new firmware needed.
-                else if (t - pulseKeepMs >= PULSE_KEEP_MS) { tx(Commands.heartRateStart()); pulseKeepMs = t }
+        }
+        guarded("readings") { readingsTick(t) }
+        if (link.state == RingTransport.State.READY) {
+            // the history stream itself keeps the link busy; a keep-alive in the middle could cut it short
+            guarded("keep-alive") { if (t - lastTx > KEEPALIVE_MS && !pager.running) tx(Commands.keepAlive()) }
+            guarded("periodic sync") { if (t - lastSyncStart > SYNC_EVERY_MS && !scheduler.syncing) startSync(plannedDays()) }
+            if (t - lastMinuteCheck > 60_000) {
+                lastMinuteCheck = t
+                guarded("step totals") { flushTotals() }
+                guarded("heart-rate schedule") { checkHrSchedule() }
+                guarded("move reminders") { checkInactivity() }
+                guarded("clock check") { checkPhoneClock() }
+                guarded("sensors") { sensors.everyMinute() }
+                guarded("temperature") { checkTemperature(t) }
             }
-            if (scheduler.spotTimedOut(t) && !continuePulse()) finishSpot()
-            // Firmware V125 lets a live reading run for minutes, for pulse recordings. An ordinary one ends here, where
-            // the stock firmware ended it (22 s in, once there is a value); older firmware gets there first by itself.
-            else if (scheduler.spot == SessionScheduler.Spot.HEART_RATE && !pulseRecording && spotBest != null &&
-                t - spotStartMs >= ORDINARY_SPOT_MS) finishSpot()
-            if (link.state == RingTransport.State.READY) {
-                // the history stream itself keeps the link busy; a keep-alive in the middle could cut it short
-                if (t - lastTx > KEEPALIVE_MS && !pager.running) tx(Commands.keepAlive())
-                if (t - lastSyncStart > SYNC_EVERY_MS && !scheduler.syncing) startSync(plannedDays())
-                if (t - lastMinuteCheck > 60_000) {
-                    lastMinuteCheck = t
-                    flushTotals()
-                    checkHrSchedule()
-                    checkInactivity()
-                    // daylight saving or travel: read history on the old clock first, then move the ring's clock
-                    if (!clockChangePending && sentOffset != Int.MIN_VALUE &&
-                        (zone.rules.getOffset(Instant.ofEpochSecond(nowUtc())).totalSeconds != sentOffset || prefs.ringZoneId != zone.id)) {
-                        clockChangePending = true
-                        store.log("Phone clock moved: fetching history on the ring's old clock first")
-                        if (!scheduler.syncing) startSync(plannedDays())
-                    }
-                    sensors.everyMinute()
-                    checkTemperature(t)
-                }
-                if (t - lastHourCheck > 3_600_000L) { lastHourCheck = t; checkBatteryGuard(); store.prune(keepDays = 30) }
+            if (t - lastHourCheck > 3_600_000L) {
+                lastHourCheck = t
+                guarded("battery guard") { checkBatteryGuard() }
+                guarded("log pruning") { store.prune(keepDays = 30) }
             }
-        } catch (e: Exception) {
-            store.log("Error: ${e.javaClass.simpleName}: ${e.message}")
         }
         return if (busy) FAST_TICK_MS else IDLE_TICK_MS
+    }
+
+    /** Live readings on every tick: a reading on hold, a workout, a pulse recording, and the spot check's timeouts. */
+    private fun readingsTick(t: Long) {
+        holdTick(t)
+        listenTick(t)
+        continuousTick(t)
+        workoutTick(t)
+        if (pulseRecording) {
+            // the recording's own clock ends it; nothing else is guaranteed to
+            if (t >= pulseUntilMs) finishSpot()
+            // The firmware ends a live reading 22 s after its request was last posted (0x07fc3b90). Posting it again
+            // re-stamps that time without restarting the sensor (0x07fc18f0 skips an unchanged request), so the
+            // signal runs on unbroken. Found by the 24 Nov firmware review; no new firmware needed.
+            else if (t - pulseKeepMs >= PULSE_KEEP_MS) { tx(Commands.heartRateStart()); pulseKeepMs = t }
+        }
+        if (scheduler.spotTimedOut(t) && !continuePulse()) finishSpot()
+        // Firmware V125 lets a live reading run for minutes, for pulse recordings. An ordinary one ends here, where
+        // the stock firmware ended it (22 s in, once there is a value); older firmware gets there first by itself.
+        else if (scheduler.spot == SessionScheduler.Spot.HEART_RATE && !pulseRecording && spotBest != null &&
+            t - spotStartMs >= ORDINARY_SPOT_MS) finishSpot()
+    }
+
+    /** Daylight saving or travel: read history on the old clock first, then move the ring's clock. */
+    private fun checkPhoneClock() {
+        if (clockChangePending || sentOffset == Int.MIN_VALUE) return
+        if (zone.rules.getOffset(Instant.ofEpochSecond(nowUtc())).totalSeconds == sentOffset && prefs.ringZoneId == zone.id) return
+        clockChangePending = true
+        store.log("Phone clock moved: fetching history on the ring's old clock first")
+        if (!scheduler.syncing) startSync(plannedDays())
     }
 
     /**
@@ -1095,7 +1454,7 @@ class RingSession(
      * the charger, which warms the chip and would read as a fever.
      */
     fun readTemperature() {
-        val version = live.value.firmware?.filter(Char::isDigit)?.takeLast(3)?.toIntOrNull() ?: return
+        val version = live.value.firmwareNumber ?: return
         if (version >= 120 && !live.value.onCharger) tx(Commands.chipTemperature())
     }
 
@@ -1103,9 +1462,8 @@ class RingSession(
      * Every [TEMPERATURE_EVERY_MS] while the ring is worn (not on the charger) and quiet: one chip-temperature read.
      * Only firmware V120 and later answer A0 10; older builds ignore it, so nothing is sent to them.
      */
-
     private fun checkTemperature(t: Long) {
-        val version = live.value.firmware?.filter(Char::isDigit)?.takeLast(3)?.toIntOrNull() ?: return
+        val version = live.value.firmwareNumber ?: return
         if (version < 120 || live.value.onCharger || pager.running || scheduler.syncing || pulseRecording) return
         if (t - lastTemperatureAt < TEMPERATURE_EVERY_MS) return
         lastTemperatureAt = t

@@ -52,7 +52,8 @@ typedef struct {
 #define PK_LOG_CHARGING 0x02
 #define PK_LOG_TRIED 0x04       /* a heart-rate reading ran for 20 s or more of this minute (hr 0: it found no pulse).
                                    From 1.210 not set when the hand moved and no value came of it. */
-#define PK_LOG_MOVING 0x08      /* the minute's heart rate was read on a moving hand (core/pk_hrq.h; from 1.210) */
+#define PK_LOG_MOVING 0x08      /* the minute's heart rate was read on a moving hand (core/pk_hrq.h; from 1.210).
+                                   From 1.224 that includes a value on the walking rhythm, which was dropped before. */
 
 typedef struct {
     const pk_flash_ops_t *f;

@@ -26,8 +26,29 @@ object Fixtures {
 
     private val life = SyntheticLife(zone)
 
-    fun insights(nowUtc: Long = evening, noStepHistory: Set<LocalDate> = emptySet(), typedIn: List<ManualReading> = emptyList()) =
-        Insights(SyntheticStore(life, nowUtc, HeartRateProfile.DETAILED, noStepHistory, typedIn = typedIn), zone, settings, nowUtc)
+    fun insights(nowUtc: Long = evening, noStepHistory: Set<LocalDate> = emptySet(), typedIn: List<ManualReading> = emptyList(),
+                 saved: List<panko.core.Workout.Record> = emptyList()) =
+        Insights(SyntheticStore(life, nowUtc, HeartRateProfile.DETAILED, noStepHistory, typedIn = typedIn, saved = saved), zone, settings, nowUtc)
+
+    /** Continuous reading from 10:00 to 12:00, as it is saved: half-hour pieces, values only where the method was sure. */
+    val continuous: List<panko.core.Workout.Record> = (0 until 4).map { k ->
+        val start = today.atTime(10, 0).atZone(zone).toEpochSecond() + k * 1800L
+        panko.core.Workout.Record(10L + k, panko.core.Workout.Kind.CONTINUOUS, start, start + 1770, (0 until 354).mapNotNull { i ->
+            val s = i * 5
+            // unsure for a few minutes now and then
+            if ((s / 60 + k * 7) % 11 >= 8) null
+            else panko.core.Workout.Point(s, 82 + (9 * kotlin.math.sin((k * 1800 + s) / 900.0)).toInt() + (i * 5 % 3) - 1, held = false)
+        })
+    }
+
+    /** A 34-minute walk at 17:50 with a climb in it; the tracker lost the pulse for three minutes on the way. */
+    val walk: panko.core.Workout.Record = today.atTime(17, 50).atZone(zone).toEpochSecond().let { start ->
+        panko.core.Workout.Record(1, panko.core.Workout.Kind.WALK, start, start + 34 * 60, (0 until 34 * 12).map { i ->
+            val s = i * 5
+            val bpm = 96 + (34 * kotlin.math.sin(Math.PI * s / (34 * 60.0))).toInt() + (i * 7 % 5) - 2
+            panko.core.Workout.Point(s, bpm, held = s in 15 * 60 until 18 * 60)
+        }, steps = 3400)
+    }
 
     /**
      * A week of readings typed in from other devices, like a real tester's: ear temperatures against a chip that swings

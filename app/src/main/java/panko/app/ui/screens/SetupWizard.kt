@@ -222,7 +222,7 @@ private fun Welcome(a: SetupActions) {
         Box(Modifier.fillMaxWidth().height(230.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(190.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Brush.radialGradient(
                 listOf(c.primary.copy(alpha = 0.22f), Color.Transparent))))
-            Image(painterResource(R.drawable.ring_photo), "A Panko-compatible smart ring", Modifier.height(170.dp)
+            Image(painterResource(ringPicture(panko.core.RingCatalog.Colour.BLACK)), "A Panko-compatible smart ring", Modifier.height(170.dp)
                 .graphicsLayer { translationY = sin(y * 2 * Math.PI).toFloat() * 6.dp.toPx(); rotationZ = sin(y * 2 * Math.PI).toFloat() * 2f })
         }
         Logo(Modifier.height(44.dp))
@@ -234,7 +234,7 @@ private fun Welcome(a: SetupActions) {
         Spacer(Modifier.height(Space.xl))
         Feature(R.drawable.ic_bedtime, c.sleep, "Sleep and readiness", "A score every morning, with the why behind it")
         Feature(R.drawable.ic_favorite, c.heart, "Heart, oxygen and more", "Resting heart rate, SpO2, trends that learn your normal")
-        Feature(R.drawable.ic_back_hand, c.accent, "Gestures", "Knock or flick to play music, take photos and more")
+        Feature(R.drawable.ic_back_hand, c.accent, "Gestures", "Knock to play music, take photos and more")
         Feature(R.drawable.ic_lock, c.ready, "Private by design", "No account, no cloud. Your data stays on this phone.")
     }
 }
@@ -359,7 +359,8 @@ private fun RingStatus(s: SetupState) {
     val name = s.chosen?.let { it.model?.label ?: it.name } ?: "your ring"
     PankoCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.ring_photo), null, Modifier.height(56.dp))
+            // the ring in its own colour, when it said which it is
+            Image(painterResource(ringPicture(s.chosen?.model?.colour ?: panko.core.RingCatalog.Colour.BLACK)), null, Modifier.height(56.dp))
             Spacer(Modifier.width(Space.l))
             Column(Modifier.weight(1f)) {
                 Text(name, style = Panko.type.title, color = c.text)

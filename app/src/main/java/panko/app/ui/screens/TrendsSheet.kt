@@ -80,8 +80,8 @@ private fun colorOf(m: Trends.Metric): Color {
     return when (m) {
         Trends.Metric.SLEEP_SCORE, Trends.Metric.SLEEP_MIN -> c.sleep
         Trends.Metric.RESTING_HR, Trends.Metric.HRV -> c.heart
-        Trends.Metric.STEPS -> c.ready
-        Trends.Metric.TEMPERATURE -> c.accent
+        Trends.Metric.STEPS -> c.accent
+        Trends.Metric.TEMPERATURE -> c.text
     }
 }
 
@@ -172,6 +172,10 @@ private fun MonthCard(m: Trends.MonthSummary) {
     }
 }
 
-/** The way into Trends: the last row of a tab's "More" list. */
-const val TRENDS_TITLE = "Trends"
-const val TRENDS_LINE = "30 days, 90 days or a year, against the period before"
+/** The way into Trends from a tab's Details. */
+@Composable
+fun TrendsRow(onClick: () -> Unit) {
+    PankoCard(padding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.xl, vertical = Space.xs)) {
+        panko.app.ui.components.SettingRow("Trends", null, "30 days, 90 days or a year, against the period before", onClick = onClick)
+    }
+}
